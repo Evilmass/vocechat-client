@@ -520,6 +520,19 @@ class UserApi {
     return newRes;
   }
 
+  Future<Response> getHistory(int uid, int? beforeMid,
+      {int limit = 20, bool enableRetry = false}) async {
+    final dio = DioUtil.token(baseUrl: _baseUrl, enableRetry: enableRetry);
+
+    String url = "/$uid/history?limit=$limit";
+
+    if (beforeMid != null) {
+      url += "&before=$beforeMid";
+    }
+
+    return dio.get(url);
+  }
+
   Future<Response> changePassword(String oldPswd, String newPswd) async {
     final dio = DioUtil.token(baseUrl: _baseUrl, enableRetry: false);
     dio.options.headers["content-type"] = "application/json";

@@ -6,7 +6,7 @@ import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:vocechat_client/api/lib/group_api.dart';
 import 'package:vocechat_client/api/lib/message_api.dart';
 import 'package:vocechat_client/api/lib/saved_api.dart';
@@ -795,16 +795,29 @@ class _VoceChatPageState extends State<VoceChatPage>
           initialItemCount: widget.controller.tileDataList.length + 1,
           itemBuilder: (context, index, animation) {
             if (index == widget.controller.tileDataList.length) {
-              widget.controller.reachesEnd.then((reachesEnd) {
-                if (!reachesEnd) {
-                  widget.controller.loadHistory();
-                }
-              });
+              if (!widget.controller.isLoadingHistory.value) {
+                widget.controller.reachesEnd.then((reachesEnd) {
+                  if (!reachesEnd) {
+                    widget.controller.loadHistory();
+                  }
+                });
+              }
               if (widget.controller.isChannel) {
                 return ChannelStart(widget.groupInfoNotifier!,
                     widget.controller.isLoadingHistory);
               } else {
-                return const SizedBox.shrink();
+                return ValueListenableBuilder<bool>(
+                  valueListenable: widget.controller.isLoadingHistory,
+                  builder: (context, isLoading, child) {
+                    if (isLoading) {
+                      return const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Center(child: CupertinoActivityIndicator()),
+                      );
+                    }
+                    return const SizedBox.shrink();
+                  },
+                );
               }
             }
             final tileData = widget.controller.tileDataList[index];

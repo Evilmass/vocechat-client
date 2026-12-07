@@ -1,5 +1,5 @@
 import 'dart:async';
-// import 'dart:io';
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -8,12 +8,12 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_portal/flutter_portal.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:simple_logger/simple_logger.dart';
-import 'package:uni_links/uni_links.dart';
+import 'package:app_links/app_links.dart';
 import 'package:vocechat_client/app.dart';
 import 'package:vocechat_client/dao/org_dao/chat_server.dart';
 import 'package:vocechat_client/dao/org_dao/status.dart';
@@ -23,6 +23,7 @@ import 'package:vocechat_client/firebase_options.dart';
 import 'package:vocechat_client/globals.dart';
 import 'package:vocechat_client/services/auth_service.dart';
 import 'package:vocechat_client/services/db.dart';
+import 'package:vocechat_client/services/persistent_connection/sse.dart';
 import 'package:vocechat_client/services/persistent_connection/web_socket.dart';
 import 'package:vocechat_client/services/status_service.dart';
 import 'package:vocechat_client/services/voce_chat_service.dart';
@@ -37,6 +38,7 @@ final navigatorKey = GlobalKey<NavigatorState>();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = _VoceChatHttpOverrides();
 
   await _setUpFirebaseNotification();
 
@@ -61,7 +63,7 @@ Future<void> main() async {
       await initCurrentDb(App.app.userDb!.dbName);
 
       if (userDb.loggedIn != 1) {
-        // Sse.sse.close();
+        await VoceSse().close();
         VoceWebSocket().close();
         defaultHome = await SharedFuncs.getDefaultHomePage();
       } else {
@@ -138,12 +140,14 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
   /// When app lifecycle goes through [resumed], it is set back to false.
   bool shouldRefresh = false;
   final Connectivity _connectivity = Connectivity();
+  final AppLinks _appLinks = AppLinks();
   late StreamSubscription<ConnectivityResult> _connectivitySubscription;
   Locale? _locale;
 
   /// When network changes, such as from wi-fi to data, a relay is set to avoid
   /// [_connect()] function to be called repeatly.
   bool _isConnecting = false;
+  ConnectivityResult? _lastConnectivityResult;
 
   bool _firstTimeRefreshSinceAppOpens = true;
 
@@ -155,6 +159,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
 
     _connectivitySubscription =
         _connectivity.onConnectivityChanged.listen(_updateConnectionStatus);
+    _initConnectivityAndConnect();
 
     _initLocale();
 
@@ -354,14 +359,13 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
   void switchServerOnNotification(String serverId, int? uid, int? gid) async {}
 
   void _handleIncomingUniLink() async {
-    uriLinkStream.listen((Uri? uri) async {
-      if (uri == null) return;
+    _appLinks.uriLinkStream.listen((Uri uri) async {
       _parseLink(uri);
     });
   }
 
   void _handleInitUniLink() async {
-    final initialUri = await getInitialUri();
+    final initialUri = await _appLinks.getInitialLink();
     if (initialUri == null) return;
     _parseLink(initialUri);
   }
@@ -412,13 +416,39 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
 
   void onInactive() {}
 
+  Future<void> _initConnectivityAndConnect() async {
+    try {
+      final result = await _connectivity.checkConnectivity();
+      _lastConnectivityResult = result;
+      if (result != ConnectivityResult.none &&
+          !_isConnecting &&
+          !VoceSse().isConnected) {
+        await _connect();
+      }
+    } catch (e) {
+      App.logger.warning("Failed to check initial connectivity: $e");
+      if (!_isConnecting && !VoceSse().isConnected) {
+        await _connect();
+      }
+    }
+  }
+
   Future<void> _updateConnectionStatus(ConnectivityResult result) async {
     App.logger.info("Connectivity: $result");
-    if (result == ConnectivityResult.wifi ||
-        result == ConnectivityResult.mobile ||
-        result == ConnectivityResult.none) {
-      await _connect();
+    if (result == ConnectivityResult.none) {
+      _lastConnectivityResult = result;
+      await VoceSse().close();
+      await VoceWebSocket().close();
+      return;
     }
+
+    if (result == _lastConnectivityResult &&
+        (_isConnecting || VoceSse().isConnected)) {
+      return;
+    }
+
+    _lastConnectivityResult = result;
+    await _connect();
   }
 
   Future<void> _connect() async {
@@ -426,24 +456,28 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
 
     _isConnecting = true;
 
-    final status = await StatusMDao.dao.getStatus();
-    if (status != null) {
-      final userDb = await UserDbMDao.dao.getUserDbById(status.userDbId);
-      if (userDb != null) {
-        if (App.app.authService != null) {
-          if (await SharedFuncs.renewAuthToken(
-              forceRefresh: _firstTimeRefreshSinceAppOpens)) {
-            _firstTimeRefreshSinceAppOpens = false;
-            await App.app.chatService.initPersistentConnection();
-          } else {
-            VoceWebSocket().close();
+    try {
+      final status = await StatusMDao.dao.getStatus();
+      if (status != null) {
+        final userDb = await UserDbMDao.dao.getUserDbById(status.userDbId);
+        if (userDb != null && userDb.loggedIn == 1) {
+          if (App.app.authService != null) {
+            if (await SharedFuncs.renewAuthToken(
+                forceRefresh: _firstTimeRefreshSinceAppOpens)) {
+              _firstTimeRefreshSinceAppOpens = false;
+              await App.app.chatService.initPersistentConnection();
+            } else {
+              await VoceSse().close();
+              await VoceWebSocket().close();
+            }
           }
         }
       }
+    } catch (e) {
+      App.logger.severe("Failed to establish persistent connection: $e");
+    } finally {
+      _isConnecting = false;
     }
-
-    _isConnecting = false;
-    return;
   }
 }
 
@@ -463,12 +497,24 @@ class UniLinkData {
 
 enum UniLinkType { login, register }
 
-// A temp solution related to SSL/TLS certificate
-// class MyHttpOverrides extends HttpOverrides {
-//   @override
-//   HttpClient createHttpClient(SecurityContext? context) {
-//     return super.createHttpClient(context)
-//       ..badCertificateCallback =
-//           (X509Certificate cert, String host, int port) => true;
-//   }
-// }
+/// Allow custom/self-signed TLS certificates ONLY for the configured VoceChat
+/// server host so SSE EventSource matches DioUtil without weakening TLS
+/// verification for unrelated hosts.
+class _VoceChatHttpOverrides extends HttpOverrides {
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    return super.createHttpClient(context)
+      ..badCertificateCallback = (X509Certificate cert, String host, int port) {
+        final server = App.app.chatServerM;
+        if (server.url.isEmpty) {
+          return false;
+        }
+        final serverUri = Uri.tryParse(server.fullUrl);
+        if (serverUri == null) {
+          return false;
+        }
+        return serverUri.host == host &&
+            (server.port <= 0 || serverUri.port == port);
+      };
+  }
+}

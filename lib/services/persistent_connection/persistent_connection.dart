@@ -64,6 +64,7 @@ abstract class PersistentConnection {
   ///
   /// Should include reconnect time interval awaiting strategy.
   Future<void> reconnect() async {
+    _reconnectTimer?.cancel();
     _reconnectTimer = Timer(Duration(seconds: reconnectSec), () async {
       if (await SharedFuncs.renewAuthToken(forceRefresh: true)) {
         connect();
@@ -113,6 +114,8 @@ abstract class PersistentConnection {
   /// 3. Fire [afterReady] event with false value.
   /// 4. Cancel reconnection timer.
   Future<void> generalClose() async {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _isConnected = false;
     _isConnecting = false;
     App.app.statusService?.fireSseLoading(PersConnStatus.disconnected);

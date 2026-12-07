@@ -5,7 +5,7 @@ import 'dart:math';
 import 'package:android_id/android_id.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:vocechat_client/api/lib/admin_login_api.dart';
@@ -13,6 +13,7 @@ import 'package:vocechat_client/api/lib/admin_system_api.dart';
 import 'package:vocechat_client/api/lib/resource_api.dart';
 import 'package:vocechat_client/api/lib/token_api.dart';
 import 'package:vocechat_client/api/lib/user_api.dart';
+import 'package:vocechat_client/api/models/admin/login/login_config.dart';
 import 'package:vocechat_client/api/models/token/token_renew_request.dart';
 import 'package:vocechat_client/app.dart';
 import 'package:vocechat_client/app_consts.dart';
@@ -633,30 +634,45 @@ class SharedFuncs {
         chatServerM.properties = ChatServerProperties(
             serverName: orgInfo.name, description: orgInfo.description ?? "");
 
-        final logoRes = await ResourceApi(serverUrl: fullUrl).getOrgLogo();
-        if (logoRes.statusCode == 200 && logoRes.data != null) {
-          chatServerM.logo = logoRes.data!;
+        try {
+          final logoRes = await ResourceApi(serverUrl: fullUrl).getOrgLogo();
+          if (logoRes.statusCode == 200 && logoRes.data != null) {
+            chatServerM.logo = logoRes.data!;
+          }
+        } catch (e) {
+          App.logger.warning("Failed to fetch org logo: $e");
         }
 
-        final adminLoginRes =
-            await AdminLoginApi(serverUrl: fullUrl).getConfig();
-        if (adminLoginRes.statusCode == 200 && adminLoginRes.data != null) {
-          chatServerM.properties = ChatServerProperties(
-              serverName: orgInfo.name,
-              description: orgInfo.description ?? "",
-              config: adminLoginRes.data);
+        AdminLoginConfig? loginConfig;
+        try {
+          final adminLoginRes =
+              await AdminLoginApi(serverUrl: fullUrl).getConfig();
+          if (adminLoginRes.statusCode == 200 && adminLoginRes.data != null) {
+            loginConfig = adminLoginRes.data;
+            chatServerM.properties = ChatServerProperties(
+                serverName: orgInfo.name,
+                description: orgInfo.description ?? "",
+                config: loginConfig);
+          }
+        } catch (e) {
+          App.logger.warning("Failed to fetch admin login config: $e");
         }
 
-        final adminSysCommonInfo =
-            await AdminSystemApi(serverUrl: fullUrl).getCommonInfo();
-        if (adminSysCommonInfo.statusCode == 200 &&
-            adminSysCommonInfo.data != null) {
-          final commonInfo = adminSysCommonInfo.data!;
-          chatServerM.properties = ChatServerProperties(
-              serverName: orgInfo.name,
-              description: orgInfo.description ?? "",
-              config: adminLoginRes.data,
-              commonInfo: commonInfo);
+        try {
+          final adminSysCommonInfo =
+              await AdminSystemApi(serverUrl: fullUrl).getCommonInfo();
+          if (adminSysCommonInfo.statusCode == 200 &&
+              adminSysCommonInfo.data != null) {
+            final commonInfo = adminSysCommonInfo.data!;
+            chatServerM.properties = ChatServerProperties(
+                serverName: orgInfo.name,
+                description: orgInfo.description ?? "",
+                config: loginConfig,
+                commonInfo: commonInfo);
+          }
+        } catch (e) {
+          App.logger.warning(
+              "Failed to fetch admin system common info (older server version?): $e");
         }
 
         chatServerM.updatedAt = DateTime.now().millisecondsSinceEpoch;

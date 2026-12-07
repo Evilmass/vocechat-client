@@ -10,9 +10,17 @@ import 'package:sqflite/utils/utils.dart';
 
 const _orgDbName = 'org_chat.db';
 var databaseFactory = databaseFactoryFfi;
+bool _ffiInitialized = false;
 late Database db;
 late Database orgDb;
 final _logger = SimpleLogger();
+
+void _ensureFfiInitialized() {
+  if (!_ffiInitialized) {
+    sqfliteFfiInit();
+    _ffiInitialized = true;
+  }
+}
 
 // Future<void> initServerDb() async {
 //   const serverDbName = 'app_db.db';
@@ -66,6 +74,7 @@ final _logger = SimpleLogger();
 /// it does not exist. No nothing if db has been created.
 Future<void> initDb({String? dbFileName}) async {
   try {
+    _ensureFfiInitialized();
     String databasesPath = await getDatabasesPath();
     {
       // org db
@@ -94,15 +103,15 @@ Future<void> initDb({String? dbFileName}) async {
                   batch.execute(sql);
                 }
               }
-              batch.commit();
+              await batch.commit(noResult: true);
             }
 
             // orgDb = db;
           },
-          onUpgrade: (db, oldVersion, newVersion) {
+          onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < newVersion && oldVersion < 2) {
               try {
-                db.execute(
+                await db.execute(
                     "ALTER TABLE user_db ADD COLUMN avatar_bytes BLOB NOT NULL DEFAULT (x'')");
               } catch (e) {
                 App.logger.warning(e);
@@ -111,7 +120,7 @@ Future<void> initDb({String? dbFileName}) async {
 
             if (oldVersion < newVersion && oldVersion < 3) {
               try {
-                db.execute(
+                await db.execute(
                     "ALTER TABLE user_db ADD COLUMN max_mid INTEGER NOT NULL DEFAULT -1");
               } catch (e) {
                 App.logger.warning(e);
@@ -120,7 +129,7 @@ Future<void> initDb({String? dbFileName}) async {
 
             if (oldVersion < newVersion && oldVersion < 4) {
               try {
-                db.execute("ALTER TABLE user_db DROP COLUMN avatar_bytes");
+                await db.execute("ALTER TABLE user_db DROP COLUMN avatar_bytes");
               } catch (e) {
                 App.logger.warning(e);
               }
@@ -128,7 +137,7 @@ Future<void> initDb({String? dbFileName}) async {
 
             if (oldVersion < newVersion && oldVersion < 5) {
               try {
-                db.execute(
+                await db.execute(
                     "ALTER TABLE chat_server ADD COLUMN server_id TEXT NOT NULL DEFAULT ''");
               } catch (e) {
                 App.logger.warning(e);
@@ -149,6 +158,7 @@ Future<void> initDb({String? dbFileName}) async {
 /// Create DB if it does not exists. Do nothing otherwise.
 Future<void> initCurrentDb(String dbName) async {
   try {
+    _ensureFfiInitialized();
     String databasesPath = await getDatabasesPath();
     String path = p.join(databasesPath, dbName);
 
@@ -175,13 +185,13 @@ Future<void> initCurrentDb(String dbName) async {
                   batch.execute(sql);
                 }
               }
-              batch.commit();
+              await batch.commit(noResult: true);
             }
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < newVersion && oldVersion < 2) {
               try {
-                db.execute("ALTER TABLE group_info DROP COLUMN avatar");
+                await db.execute("ALTER TABLE group_info DROP COLUMN avatar");
               } catch (e) {
                 App.logger.warning(e);
               }
@@ -189,7 +199,7 @@ Future<void> initCurrentDb(String dbName) async {
 
             if (oldVersion < newVersion && oldVersion < 3) {
               try {
-                db.execute("ALTER TABLE user_info DROP COLUMN avatar");
+                await db.execute("ALTER TABLE user_info DROP COLUMN avatar");
               } catch (e) {
                 App.logger.warning(e);
               }

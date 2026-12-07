@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:vocechat_client/api/lib/group_api.dart';
+import 'package:vocechat_client/api/lib/user_api.dart';
 import 'package:vocechat_client/app.dart';
 import 'package:vocechat_client/dao/init_dao/chat_msg.dart';
 import 'package:vocechat_client/dao/init_dao/group_info.dart';
@@ -67,28 +68,20 @@ class ChatPageController {
     ..pageSize = defaultPageSize
     ..pageNumber = 0;
 
+  static const int _historyBatchLimit = 25;
+  static const int _maxServerHistoryRequestsPerLoad = 10;
+
+  bool _localEnds = false;
+  bool _serverHasMore = true;
+  bool _serverBeforeMidInitialized = false;
+  int? _serverBeforeMid;
+
   bool get isChannel => groupInfoMNotifier != null && userInfoMNotifier == null;
   bool get isUser => groupInfoMNotifier == null && userInfoMNotifier != null;
 
   Future<bool> get reachesEnd async {
-    bool localEnds = !_pageMeta.hasNextPage;
-    bool serverEnds = true;
-
-    if (isUser) {
-      return localEnds;
-    } else {
-      final gid = groupInfoMNotifier!.value.gid;
-      final beforeMid = await ChatMsgDao().getChannelMinMid(gid);
-      final res = await GroupApi().getHistory(gid, beforeMid, limit: 25);
-
-      if (res.statusCode != 200 ||
-          (res.statusCode == 200 && (res.data as List).isEmpty)) {
-        serverEnds = true;
-      } else {
-        if ((res.data as List).isNotEmpty) serverEnds = false;
-      }
-      return localEnds && serverEnds;
-    }
+    if (isLoadingHistory.value) return true;
+    return _localEnds && !_serverHasMore;
   }
 
   int get count => tileDataList.length;
@@ -250,17 +243,20 @@ class ChatPageController {
 
       // Recursively load local messages first, then recursively load server
       // messages, until [msgList.length] reaches [defaultPageSize].
-      await _recursivelyLoadHistory(msgList);
+      if (!_localEnds) {
+        await _recursivelyLoadHistory(msgList);
+        if (!_pageMeta.hasNextPage) {
+          _localEnds = true;
+        }
+      }
 
-      // until [msgList.length] reaches [defaultPageSize], or there is no result
-      // returned from server.
-      // Though user api has the same history api, it makes no sense as there
-      // won't be any message history before the user is created, thus there is
-      // no DM history.
-      if (isChannel &&
+      // Load older messages from server for both channels and DMs once local
+      // history has been exhausted.
+      if ((isChannel || isUser) &&
           enableServerHistory &&
+          _serverHasMore &&
           msgList.length < defaultPageSize &&
-          !_pageMeta.hasNextPage) {
+          _localEnds) {
         await _loadServerHistory(msgList);
       }
 
@@ -274,14 +270,16 @@ class ChatPageController {
 
       for (var msg in msgList) {
         final tileData = await prepareTileData(msg);
+        final msgLocalMid = tileData.chatMsgMNotifier.value.localMid;
+        final msgMid = tileData.chatMsgMNotifier.value.mid;
 
-        if (_localMidSet.contains(tileData.chatMsgMNotifier.value.localMid)) {
-          // duplicated
-          final index = tileDataList.indexWhere((element) =>
-              element.chatMsgMNotifier.value.mid ==
-              tileData.chatMsgMNotifier.value.mid);
-          if (index >= 0) {
-            tileDataList[index] = tileData;
+        final existingIndex = tileDataList.indexWhere((element) =>
+            element.chatMsgMNotifier.value.localMid == msgLocalMid ||
+            (msgMid > 0 && element.chatMsgMNotifier.value.mid == msgMid));
+
+        if (_localMidSet.contains(msgLocalMid) || existingIndex >= 0) {
+          if (existingIndex >= 0) {
+            tileDataList[existingIndex] = tileData;
           }
         } else {
           insert(findInsertIndex(tileData.chatMsgMNotifier.value), tileData,
@@ -320,23 +318,70 @@ class ChatPageController {
   }
 
   Future<void> _loadServerHistory(List<ChatMsgM> msgList) async {
-    final gid = groupInfoMNotifier!.value.gid;
+    if (!_serverBeforeMidInitialized) {
+      if (isChannel) {
+        _serverBeforeMid =
+            await _chatMsgDao.getChannelMinMid(groupInfoMNotifier!.value.gid);
+      } else if (isUser) {
+        _serverBeforeMid =
+            await _chatMsgDao.getDmMinMid(userInfoMNotifier!.value.uid);
+      }
+      _serverBeforeMidInitialized = true;
+    }
 
-    await _recursivelyLoadServerHistory(msgList, gid);
+    await _recursivelyLoadServerHistory(msgList, 0);
   }
 
   Future<void> _recursivelyLoadServerHistory(
-      List<ChatMsgM> msgList, int gid) async {
-    final beforeMid = await ChatMsgDao().getChannelMinMid(gid);
-    final res = await GroupApi().getHistory(gid, beforeMid, limit: 25);
+      List<ChatMsgM> msgList, int requestCount) async {
+    if (!_serverHasMore || requestCount >= _maxServerHistoryRequestsPerLoad) {
+      return;
+    }
 
-    if (res.statusCode != 200 || res.data == null) return;
+    final res = isChannel
+        ? await GroupApi().getHistory(
+            groupInfoMNotifier!.value.gid, _serverBeforeMid,
+            limit: _historyBatchLimit)
+        : await UserApi().getHistory(
+            userInfoMNotifier!.value.uid, _serverBeforeMid,
+            limit: _historyBatchLimit);
 
-    final msgs = await App.app.chatService.handleServerHistory(res.data);
+    if (res.statusCode != 200 || res.data is! List) return;
+
+    final rawList = res.data as List<dynamic>;
+    if (rawList.isEmpty) {
+      _serverHasMore = false;
+      return;
+    }
+
+    int? batchMinMid;
+    for (final item in rawList) {
+      if (item is Map && item['mid'] is int) {
+        final mid = item['mid'] as int;
+        if (mid >= 0) {
+          batchMinMid = batchMinMid == null ? mid : min(batchMinMid, mid);
+        }
+      }
+    }
+
+    // Advance the pagination cursor using raw server mids so reaction-only or
+    // deleted-message batches never stall pagination or loop on the same mid.
+    if (batchMinMid == null ||
+        (_serverBeforeMid != null && batchMinMid >= _serverBeforeMid!)) {
+      _serverHasMore = false;
+      return;
+    }
+    _serverBeforeMid = batchMinMid;
+
+    if (rawList.length < _historyBatchLimit) {
+      _serverHasMore = false;
+    }
+
+    final msgs = await App.app.chatService.handleServerHistory(rawList);
     msgList.addAll(await removeExpiredMsgs(msgs));
 
-    if (msgList.length < defaultPageSize && msgs.isNotEmpty) {
-      await _recursivelyLoadServerHistory(msgList, gid);
+    if (msgList.length < defaultPageSize && _serverHasMore) {
+      await _recursivelyLoadServerHistory(msgList, requestCount + 1);
     }
   }
 

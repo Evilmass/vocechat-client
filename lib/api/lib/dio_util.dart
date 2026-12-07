@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/cupertino.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:vocechat_client/api/lib/dio_retry/options.dart';
 import 'package:vocechat_client/api/lib/dio_retry/retry_interceptor.dart';
 import 'package:vocechat_client/app.dart';
@@ -83,7 +83,7 @@ class DioUtil {
         App.logger.warning(e);
         if (e.response != null &&
             (e.response?.statusCode == 401 || e.response?.statusCode == 403)) {
-          _handle401(e.response!, handler);
+          await _handle401(e.response!, handler);
         } else if (e.response != null && e.response?.statusCode == 413) {
           _handle413(e.response!, handler);
         } else {
@@ -95,9 +95,10 @@ class DioUtil {
     ));
   }
 
-  void _handle401(
+  Future<void> _handle401(
       Response<dynamic> response, ErrorInterceptorHandler handler) async {
-    final isSuccessful = (await SharedFuncs.renewAuthToken());
+    final isSuccessful =
+        await SharedFuncs.renewAuthToken(forceRefresh: true);
     if (isSuccessful) {
       await _retry(response.requestOptions, response.requestOptions.baseUrl)
           .then((res) {

@@ -531,33 +531,79 @@ class ChatMsgDao extends Dao<ChatMsgM> {
     return 0;
   }
 
-  /// Get the minimum mid in a channel.
+  /// Get the minimum valid server mid (> 0) in a channel.
   ///
   /// Include mid of messages, and also mid of reactions.
   Future<int?> getChannelMinMid(int gid) async {
-    String sqlStr =
-        'SELECT MIN(${ChatMsgM.F_mid}) FROM ${ChatMsgM.F_tableName} WHERE ${ChatMsgM.F_gid} = $gid';
-    List<Map<String, Object?>> msgRecords = await db.rawQuery(sqlStr);
+    int? minMid;
 
-    int minMid = double.maxFinite.toInt();
-    if (msgRecords.isNotEmpty &&
-        msgRecords.first["MIN(${ChatMsgM.F_mid})"] != null) {
-      minMid = min(minMid, msgRecords.first["MIN(${ChatMsgM.F_mid})"] as int);
+    List<Map<String, Object?>> msgRecords = await db.rawQuery(
+        'SELECT MIN(${ChatMsgM.F_mid}) AS min_mid FROM ${ChatMsgM.F_tableName} WHERE ${ChatMsgM.F_gid} = ? AND ${ChatMsgM.F_mid} > 0',
+        [gid]);
+    if (msgRecords.isNotEmpty && msgRecords.first['min_mid'] != null) {
+      minMid = msgRecords.first['min_mid'] as int;
     }
 
-    sqlStr =
-        'SELECT MIN(${ReactionM.F_mid}) FROM ${ReactionM.F_tableName} WHERE ${ReactionM.F_targetGid} = $gid';
-    List<Map<String, Object?>> reactionRecords = await db.rawQuery(sqlStr);
+    List<Map<String, Object?>> reactionRecords = await db.rawQuery(
+        'SELECT MIN(${ReactionM.F_mid}) AS min_mid FROM ${ReactionM.F_tableName} WHERE ${ReactionM.F_targetGid} = ? AND ${ReactionM.F_mid} > 0',
+        [gid]);
     if (reactionRecords.isNotEmpty &&
-        reactionRecords.first["MIN(${ReactionM.F_mid})"] != null) {
-      minMid =
-          min(minMid, reactionRecords.first["MIN(${ReactionM.F_mid})"] as int);
+        reactionRecords.first['min_mid'] != null) {
+      final reactionMinMid = reactionRecords.first['min_mid'] as int;
+      minMid = minMid == null ? reactionMinMid : min(minMid, reactionMinMid);
     }
 
-    if (minMid < double.maxFinite.toInt() && minMid > 0) {
-      return minMid;
+    return minMid;
+  }
+
+  /// Get the minimum valid server mid (> 0) in a DM conversation.
+  ///
+  /// Include mid of messages, and also mid of reactions between self and [uid].
+  Future<int?> getDmMinMid(int uid) async {
+    int? minMid;
+
+    List<Map<String, Object?>> msgRecords = await db.rawQuery(
+        'SELECT MIN(${ChatMsgM.F_mid}) AS min_mid FROM ${ChatMsgM.F_tableName} WHERE ${ChatMsgM.F_dmUid} = ? AND ${ChatMsgM.F_mid} > 0',
+        [uid]);
+    if (msgRecords.isNotEmpty && msgRecords.first['min_mid'] != null) {
+      minMid = msgRecords.first['min_mid'] as int;
     }
-    return null;
+
+    final selfUid = App.app.userDb?.uid;
+    if (selfUid != null) {
+      List<Map<String, Object?>> reactionRecords = await db.rawQuery(
+          'SELECT MIN(${ReactionM.F_mid}) AS min_mid FROM ${ReactionM.F_tableName} WHERE ${ReactionM.F_targetGid} = -1 AND ${ReactionM.F_mid} > 0 AND ((${ReactionM.F_fromUid} = ? AND ${ReactionM.F_targetUid} = ?) OR (${ReactionM.F_fromUid} = ? AND ${ReactionM.F_targetUid} = ?))',
+          [selfUid, uid, uid, selfUid]);
+      if (reactionRecords.isNotEmpty &&
+          reactionRecords.first['min_mid'] != null) {
+        final reactionMinMid = reactionRecords.first['min_mid'] as int;
+        minMid = minMid == null ? reactionMinMid : min(minMid, reactionMinMid);
+      }
+    }
+
+    return minMid;
+  }
+
+  /// Fetch existing (id, local_mid) pairs for messages that already exist locally
+  /// by server [mids], so server history sync does not create duplicate rows.
+  Future<Map<int, Map<String, String>>> getExistingIdentityByMids(
+      List<int> mids) async {
+    if (mids.isEmpty) return {};
+
+    final result = <int, Map<String, String>>{};
+    final placeholders = List.filled(mids.length, '?').join(',');
+    final records = await db.rawQuery(
+        'SELECT ${ChatMsgM.F_mid}, ${ChatMsgM.F_id}, ${ChatMsgM.F_localMid} FROM ${ChatMsgM.F_tableName} WHERE ${ChatMsgM.F_mid} IN ($placeholders)',
+        mids);
+    for (final row in records) {
+      final mid = row[ChatMsgM.F_mid];
+      final id = row[ChatMsgM.F_id];
+      final localMid = row[ChatMsgM.F_localMid];
+      if (mid is int && id is String && localMid is String) {
+        result[mid] = {'id': id, 'localMid': localMid};
+      }
+    }
+    return result;
   }
 
   Future<ChatMsgM?> getMsgByMid(int mid, {bool withReactions = true}) async {

@@ -1,11 +1,75 @@
-include ':app'
+pluginManagement {
+    def flutterSdkPath = {
+        def properties = new Properties()
+        file("local.properties").withInputStream { properties.load(it) }
+        def flutterSdkPath = properties.getProperty("flutter.sdk")
+        assert flutterSdkPath != null, "flutter.sdk not set in local.properties"
+        return flutterSdkPath
+    }()
 
-def localPropertiesFile = new File(rootProject.projectDir, "local.properties")
-def properties = new Properties()
+    includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
-assert localPropertiesFile.exists()
-localPropertiesFile.withReader("UTF-8") { reader -> properties.load(reader) }
+    repositories {
+        maven { url "https://mirrors.cloud.tencent.com/nexus/repository/maven-public/" }
+        mavenCentral()
+        gradlePluginPortal()
+    }
 
-def flutterSdkPath = properties.getProperty("flutter.sdk")
-assert flutterSdkPath != null, "flutter.sdk not set in local.properties"
-apply from: "$flutterSdkPath/packages/flutter_tools/gradle/app_plugin_loader.gradle"
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id == "com.google.gms.google-services") {
+                useModule("com.google.gms:google-services:${requested.version}")
+            }
+        }
+    }
+}
+
+plugins {
+    id "dev.flutter.flutter-plugin-loader" version "1.0.0"
+    id "com.android.application" version "9.1.1" apply false
+    // START: FlutterFire Configuration
+    id "com.google.gms.google-services" version "4.4.2" apply false
+    // END: FlutterFire Configuration
+    id "org.jetbrains.kotlin.android" version "2.4.10" apply false
+}
+
+gradle.beforeProject { project ->
+    def mirrorUrl = "https://mirrors.cloud.tencent.com/nexus/repository/maven-public/"
+    def registerJcenterCompat = { repoHandler ->
+        def jcenterCompat = { Object... args ->
+            if (args.length == 1 && args[0] instanceof Closure) {
+                return repoHandler.mavenCentral(args[0] as Closure)
+            }
+            return repoHandler.mavenCentral()
+        }
+        if (repoHandler instanceof org.gradle.api.plugins.ExtensionAware) {
+            repoHandler.extensions.extraProperties.set("jcenter", jcenterCompat)
+        }
+        repoHandler.metaClass.jcenter = jcenterCompat
+    }
+    registerJcenterCompat(project.buildscript.repositories)
+    registerJcenterCompat(project.repositories)
+    project.extensions.extraProperties.set("jcenter", { Object... args ->
+        return project.repositories.mavenCentral()
+    })
+    project.buildscript.repositories.all { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def url = repo.url.toString()
+            if (url.startsWith("https://dl.google.com/dl/android/maven2") ||
+                url.startsWith("https://maven.google.com")) {
+                repo.setUrl(mirrorUrl)
+            }
+        }
+    }
+    project.repositories.all { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def url = repo.url.toString()
+            if (url.startsWith("https://dl.google.com/dl/android/maven2") ||
+                url.startsWith("https://maven.google.com")) {
+                repo.setUrl(mirrorUrl)
+            }
+        }
+    }
+}
+
+include ":app"

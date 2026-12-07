@@ -1,34 +1,69 @@
-buildscript {
-    ext.kotlin_version = '1.8.21'
-    repositories {
-        google()
-        mavenCentral()
-    }
-
-    dependencies {
-        classpath 'com.android.tools.build:gradle:7.2.0'
-        // START: FlutterFire Configuration
-        classpath 'com.google.gms:google-services:4.3.10'
-        // END: FlutterFire Configuration
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
-    }
-}
-
 allprojects {
     repositories {
+        maven { url "https://mirrors.cloud.tencent.com/nexus/repository/maven-public/" }
         google()
         mavenCentral()
     }
 }
 
-rootProject.buildDir = '../build'
+def newBuildDir = rootProject.layout.buildDirectory.dir("../../build").get()
+rootProject.layout.buildDirectory.value(newBuildDir)
+
 subprojects {
-    project.buildDir = "${rootProject.buildDir}/${project.name}"
+    def newSubprojectBuildDir = newBuildDir.dir(project.name)
+    project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
+
 subprojects {
-    project.evaluationDependsOn(':app')
+    plugins.withId("com.android.library") {
+        def androidExt = project.extensions.findByName("android")
+        if (androidExt != null) {
+            androidExt.buildFeatures.buildConfig = true
+        }
+    }
+
+    afterEvaluate { project ->
+        if (project.plugins.hasPlugin("com.android.library")) {
+            def androidExt = project.extensions.findByName("android")
+            if (androidExt != null) {
+                if (androidExt.hasProperty("namespace") && androidExt.namespace == null) {
+                    def manifestFile = project.file("src/main/AndroidManifest.xml")
+                    if (manifestFile.exists()) {
+                        def manifestText = manifestFile.getText("UTF-8")
+                        def matcher = (manifestText =~ /package="([^"]+)"/)
+                        if (matcher.find()) {
+                            androidExt.namespace = matcher.group(1)
+                        } else {
+                            androidExt.namespace = project.group.toString()
+                        }
+                    } else {
+                        androidExt.namespace = project.group.toString()
+                    }
+                }
+                def appAndroid = rootProject.findProject(":app")?.extensions?.findByName("android")
+                def targetCompileSdk = appAndroid?.compileSdk ?: 36
+                androidExt.compileSdkVersion targetCompileSdk
+
+                project.tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).configureEach { kotlinTask ->
+                    def javaTaskName = kotlinTask.name.replace("Kotlin", "JavaWithJavac")
+                    def javaTask = project.tasks.findByName(javaTaskName)
+                    def rawTarget = (javaTask instanceof JavaCompile && javaTask.targetCompatibility)
+                        ? javaTask.targetCompatibility.toString()
+                        : "17"
+                    def normalized = rawTarget == "8" ? "1.8" : rawTarget
+                    kotlinTask.compilerOptions {
+                        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(normalized))
+                    }
+                }
+            }
+        }
+    }
+}
+
+subprojects {
+    project.evaluationDependsOn(":app")
 }
 
 tasks.register("clean", Delete) {
-    delete rootProject.buildDir
+    delete rootProject.layout.buildDirectory
 }

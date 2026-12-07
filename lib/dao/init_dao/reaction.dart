@@ -244,8 +244,7 @@ class ReactionDao extends Dao<ReactionM> {
       } else if (e.type == MsgReactionType.edit) {
         editedText = e.editedText;
       } else if (e.type == MsgReactionType.delete) {
-        deleted = true;
-        return null;
+        return ReactionData(deleted: true);
       }
     }
 
@@ -311,5 +310,5 @@ class ReactionData extends Equatable {
   ReactionData({this.reactionSet, this.editedText, this.deleted = false});
 
   @override
-  List<Object?> get props => [reactionSet, editedText];
+  List<Object?> get props => [reactionSet, editedText, deleted];
 }

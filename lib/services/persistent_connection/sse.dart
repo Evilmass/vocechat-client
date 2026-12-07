@@ -38,12 +38,16 @@ class VoceSse extends PersistentConnection {
   Future<void> connect() async {
     if (isConnecting) return;
 
+    await close();
+
     isConnecting = true;
     fireAfterReady(false);
 
-    close();
-
     final url = await prepareConnectionUrl(type);
+    if (url.isEmpty) {
+      isConnecting = false;
+      return;
+    }
     App.logger.info("Connecting SSE: $url");
     App.app.statusService?.fireSseLoading(PersConnStatus.connecting);
 

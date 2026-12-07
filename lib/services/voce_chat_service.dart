@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:vocechat_client/api/lib/group_api.dart';
 import 'package:vocechat_client/api/lib/resource_api.dart';
 import 'package:vocechat_client/api/lib/user_api.dart';
@@ -566,61 +566,88 @@ class VoceChatService {
   }
 
   Future<List<ChatMsgM>> handleServerHistory(dynamic data) async {
+    if (data is! List) return [];
+
     Map<int, ChatMsgM> historyMsgMap = {};
     Map<int, ReactionM> historyReactionMap = {};
 
-    final msgJsonList = data as List<dynamic>;
+    final msgJsonList = data;
+    final selfUid = App.app.userDb?.uid;
 
     try {
       for (final chatJson in msgJsonList) {
-        ChatMsg chatMsg = ChatMsg.fromJson(chatJson);
+        try {
+          if (chatJson is! Map<String, dynamic>) continue;
+          ChatMsg chatMsg = ChatMsg.fromJson(chatJson);
 
-        if (chatMsg.mid < 0) {
-          continue;
-        }
+          if (chatMsg.mid < 0) {
+            continue;
+          }
 
-        String localMid;
-        if (chatMsg.fromUid == App.app.userDb!.uid) {
-          localMid = chatMsg.detail['properties']['cid'] ?? uuid();
-        } else {
-          localMid = uuid();
-        }
-
-        switch (chatMsg.detail["type"]) {
-          case chatMsgNormal:
-            ChatMsgM chatMsgM =
-                ChatMsgM.fromMsg(chatMsg, localMid, MsgStatus.success);
-            historyMsgMap.addAll({chatMsgM.mid: chatMsgM});
-
-            break;
-          case chatMsgReply:
-            ChatMsgM chatMsgM =
-                ChatMsgM.fromReply(chatMsg, localMid, MsgStatus.success);
-            historyMsgMap.addAll({chatMsgM.mid: chatMsgM});
-
-            break;
-          case chatMsgReaction:
-            final reactionM = ReactionM.fromChatMsg(chatMsg);
-            if (reactionM != null) {
-              historyReactionMap.addAll({reactionM.mid: reactionM});
+          String resolveLocalMid() {
+            if (selfUid != null && chatMsg.fromUid == selfUid) {
+              final properties = chatMsg.detail['properties'];
+              final cid = properties is Map ? properties['cid'] : null;
+              if (cid is String && cid.isNotEmpty) {
+                return cid;
+              }
             }
-            break;
-          default:
-            break;
+            return uuid();
+          }
+
+          switch (chatMsg.detail["type"]) {
+            case chatMsgNormal:
+              ChatMsgM chatMsgM = ChatMsgM.fromMsg(
+                  chatMsg, resolveLocalMid(), MsgStatus.success);
+              historyMsgMap[chatMsgM.mid] = chatMsgM;
+              break;
+            case chatMsgReply:
+              ChatMsgM chatMsgM = ChatMsgM.fromReply(
+                  chatMsg, resolveLocalMid(), MsgStatus.success);
+              historyMsgMap[chatMsgM.mid] = chatMsgM;
+              break;
+            case chatMsgReaction:
+              final reactionM = ReactionM.fromChatMsg(chatMsg);
+              if (reactionM != null) {
+                historyReactionMap[reactionM.mid] = reactionM;
+              }
+              break;
+            default:
+              break;
+          }
+        } catch (e) {
+          App.logger.warning("Failed to parse history message item: $e");
         }
       }
 
+      final chatMsgDao = ChatMsgDao();
       final reactionDao = ReactionDao();
-      await ChatMsgDao()
-          .batchAdd(historyMsgMap.values.toList())
-          .then((succeed) {
-        if (!succeed) App.logger.severe("History message insert failed");
-      });
-      await reactionDao
-          .batchAdd(historyReactionMap.values.toList())
-          .then((succeed) {
-        if (!succeed) App.logger.severe("History reaction insert failed");
-      });
+
+      if (historyMsgMap.isNotEmpty) {
+        final existingIdentities = await chatMsgDao
+            .getExistingIdentityByMids(historyMsgMap.keys.toList());
+        for (final entry in existingIdentities.entries) {
+          final existingMsg = historyMsgMap[entry.key];
+          if (existingMsg != null) {
+            existingMsg.id = entry.value['id']!;
+            existingMsg.localMid = entry.value['localMid']!;
+          }
+        }
+
+        await chatMsgDao
+            .batchAdd(historyMsgMap.values.toList())
+            .then((succeed) {
+          if (!succeed) App.logger.severe("History message insert failed");
+        });
+      }
+
+      if (historyReactionMap.isNotEmpty) {
+        await reactionDao
+            .batchAdd(historyReactionMap.values.toList())
+            .then((succeed) {
+          if (!succeed) App.logger.severe("History reaction insert failed");
+        });
+      }
 
       // Prepare a final message list.
       final List<ChatMsgM> result = [];
@@ -757,14 +784,19 @@ class VoceChatService {
 
   Future<void> _handleReady() async {
     App.logger.info("SseService: Ready");
+    final pendingMaxMid = _computeMaxMid();
     deleteMemoryMsgs();
 
-    // [saveMaxMid] must be called before [saveReactions] and [saveChatMsgs],
-    // as the later functions will clear [msgMap] and [reactionMap].
-    await saveMaxMid();
-    await saveReactions();
-    await saveChatMsgs();
+    final reactionsSaved = await saveReactions();
+    final msgsSaved = await saveChatMsgs();
     await saveDmInfoMap();
+
+    // Only advance persisted max_mid after messages and reactions are safely
+    // written to SQLite, so a DB failure or process kill cannot create a
+    // permanent gap on the next SSE reconnect.
+    if (reactionsSaved && msgsSaved && pendingMaxMid > 0) {
+      await saveMaxMid(pendingMaxMid);
+    }
 
     afterReady = true;
 
@@ -796,47 +828,54 @@ class VoceChatService {
     }
   }
 
-  Future<void> saveMaxMid() async {
-    final maxMid = msgMap.values.fold<int>(0, (max, msg) {
-      if (msg.mid > max) {
-        return msg.mid;
-      }
-      return max;
+  int _computeMaxMid() {
+    final maxMid = msgMap.values.fold<int>(0, (currentMax, msg) {
+      return msg.mid > currentMax ? msg.mid : currentMax;
     });
 
-    final maxReactionMid = reactionMap.values.fold<int>(0, (max, reaction) {
-      if (reaction.mid > max) {
-        return reaction.mid;
-      }
-      return max;
+    final maxReactionMid =
+        reactionMap.values.fold<int>(0, (currentMax, reaction) {
+      return reaction.mid > currentMax ? reaction.mid : currentMax;
     });
 
-    final finalMaxMid = [maxMid, maxReactionMid].reduce(max);
-    await UserDbMDao.dao.updateMaxMid(App.app.userDb!.id, finalMaxMid);
+    return max(maxMid, maxReactionMid);
   }
 
-  Future<void> saveChatMsgs() async {
-    await ChatMsgDao().batchAdd(msgMap.values.toList()).then((succeed) {
-      if (succeed) {
-        App.logger.info("Chat messages saved. total: ${msgMap.length}");
+  Future<void> saveMaxMid([int? precomputedMaxMid]) async {
+    final finalMaxMid = precomputedMaxMid ?? _computeMaxMid();
+    if (finalMaxMid > 0 && App.app.userDb != null) {
+      await UserDbMDao.dao.updateMaxMid(App.app.userDb!.id, finalMaxMid);
+    }
+  }
 
-        if (_msgListeners.isNotEmpty) {
-          for (final msg in msgMap.values) {
-            fireMsg(msg, true);
-          }
+  Future<bool> saveChatMsgs() async {
+    if (msgMap.isEmpty) return true;
+    final succeed = await ChatMsgDao().batchAdd(msgMap.values.toList());
+    if (succeed) {
+      App.logger.info("Chat messages saved. total: ${msgMap.length}");
+
+      if (_msgListeners.isNotEmpty) {
+        for (final msg in msgMap.values) {
+          fireMsg(msg, true);
         }
-        msgMap.clear();
       }
-    });
+      msgMap.clear();
+    } else {
+      App.logger.severe("Failed to save chat messages batch.");
+    }
+    return succeed;
   }
 
-  Future<void> saveReactions() async {
-    await ReactionDao().batchAdd(reactionMap.values.toList()).then((succeed) {
-      if (succeed) {
-        App.logger.info("Reactions saved. total: ${reactionMap.length}");
-        reactionMap.clear();
-      }
-    });
+  Future<bool> saveReactions() async {
+    if (reactionMap.isEmpty) return true;
+    final succeed = await ReactionDao().batchAdd(reactionMap.values.toList());
+    if (succeed) {
+      App.logger.info("Reactions saved. total: ${reactionMap.length}");
+      reactionMap.clear();
+    } else {
+      App.logger.severe("Failed to save reactions batch.");
+    }
+    return succeed;
   }
 
   Future<void> saveDmInfoMap() async {
