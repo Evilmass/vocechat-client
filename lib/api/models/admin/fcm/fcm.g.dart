@@ -8,6 +8,7 @@ part of 'fcm.dart';
 
 AdminFcm _$AdminFcmFromJson(Map<String, dynamic> json) => AdminFcm(
       enabled: json['enabled'] as bool? ?? true,
+      useOfficial: json['use_official'] as bool? ?? false,
       tokenUrl:
           json['token_url'] as String? ?? "https://oauth2.googleapis.com/token",
       projectId: json['project_id'] as String?,
@@ -17,6 +18,7 @@ AdminFcm _$AdminFcmFromJson(Map<String, dynamic> json) => AdminFcm(
 
 Map<String, dynamic> _$AdminFcmToJson(AdminFcm instance) => <String, dynamic>{
       'enabled': instance.enabled,
+      'use_official': instance.useOfficial,
       'token_url': instance.tokenUrl,
       'project_id': instance.projectId,
       'private_key': instance.privateKey,

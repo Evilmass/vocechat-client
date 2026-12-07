@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:vocechat_client/dao/org_dao/chat_server.dart';
 import 'package:vocechat_client/dao/org_dao/status.dart';
@@ -7,6 +9,7 @@ import 'package:vocechat_client/globals.dart';
 import 'package:vocechat_client/main.dart';
 import 'package:vocechat_client/models/custom_configs/v0.1/custom_configs_0.1.dart';
 import 'package:vocechat_client/services/auth_service.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/voce_chat_service.dart';
 import 'package:vocechat_client/services/db.dart';
 import 'package:vocechat_client/services/status_service.dart';
@@ -90,6 +93,7 @@ class App {
     if (authService != null) {
       if (await SharedFuncs.renewAuthToken()) {
         await chatService.initPersistentConnection();
+        unawaited(FcmService.instance.syncTokenToServer(force: true));
       }
     }
   }

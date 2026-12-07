@@ -2,9 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:async/async.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
-// import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +20,7 @@ import 'package:vocechat_client/dao/org_dao/status.dart';
 import 'package:vocechat_client/dao/org_dao/userdb.dart';
 import 'package:vocechat_client/main.dart';
 import 'package:vocechat_client/services/db.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/persistent_connection/sse.dart';
 import 'package:vocechat_client/services/persistent_connection/web_socket.dart';
 import 'package:vocechat_client/services/status_service.dart';
@@ -105,37 +103,7 @@ class AuthService {
   }
 
   Future<String> getFirebaseDeviceToken() async {
-    const int waitingSecs = 3;
-
-    App.logger.info("starts fetching Firebase Token");
-    String deviceToken = "";
-
-    try {
-      final cancellableOperation = CancelableOperation.fromFuture(
-        FirebaseMessaging.instance.getToken(),
-        onCancel: () {
-          deviceToken = "";
-          return;
-        },
-      ).then((token) {
-        deviceToken = token ?? "";
-      });
-
-      Timer(Duration(seconds: waitingSecs), (() {
-        if (deviceToken.isEmpty) {
-          App.logger.info("FCM timeout (${waitingSecs}s), handled by VoceChat");
-          cancellableOperation.cancel();
-        }
-      }));
-
-      await Future.delayed(Duration(seconds: waitingSecs));
-      App.logger.info("finishes fetching Firebase Token");
-      return deviceToken;
-    } catch (e) {
-      App.logger.warning(e);
-      deviceToken = "";
-    }
-    return deviceToken;
+    return FcmService.instance.getDeviceToken();
   }
 
   Future<TokenLoginRequest> _preparePswdLoginRequest(
@@ -212,6 +180,11 @@ class AuthService {
         if (await initServices(data, rememberPswd,
             rememberPswd ? req.credential.password : null)) {
           await App.app.chatService.initPersistentConnection();
+          if (req.deviceToken.isNotEmpty) {
+            FcmService.instance.markTokenSynced(req.deviceToken);
+          } else {
+            unawaited(FcmService.instance.syncTokenToServer(force: true));
+          }
           return true;
         } else {
           errorContent =
@@ -369,6 +342,7 @@ class AuthService {
       }
 
       dispose();
+      FcmService.instance.clearSyncedState();
       App.app.chatService.dispose();
       App.app.statusService?.dispose();
 

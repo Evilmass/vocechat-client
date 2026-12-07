@@ -5,6 +5,7 @@ part 'fcm.g.dart';
 @JsonSerializable(fieldRename: FieldRename.snake, explicitToJson: true)
 class AdminFcm {
   final bool enabled;
+  final bool useOfficial;
   final String tokenUrl;
   final String? projectId;
   final String? privateKey;
@@ -12,6 +13,7 @@ class AdminFcm {
 
   AdminFcm(
       {this.enabled = true,
+      this.useOfficial = false,
       this.tokenUrl = "https://oauth2.googleapis.com/token",
       this.projectId,
       this.privateKey,

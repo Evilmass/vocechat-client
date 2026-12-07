@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:async/async.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:vocechat_client/l10n/app_localizations.dart';
 import 'package:voce_widgets/voce_widgets.dart';
@@ -11,6 +9,7 @@ import 'package:vocechat_client/app.dart';
 import 'package:vocechat_client/dao/org_dao/chat_server.dart';
 import 'package:vocechat_client/main.dart';
 import 'package:vocechat_client/services/auth_service.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/status_service.dart';
 import 'package:vocechat_client/shared_funcs.dart';
 import 'package:vocechat_client/ui/app_alert_dialog.dart';
@@ -272,6 +271,11 @@ class _RegisterNamingPageState extends State<RegisterNamingPage> {
             ChatsMainPage.route, (route) => false,
             arguments: widget.invitationLink);
         await App.app.chatService.initPersistentConnection();
+        if (deviceToken.isNotEmpty) {
+          FcmService.instance.markTokenSynced(deviceToken);
+        } else {
+          unawaited(FcmService.instance.syncTokenToServer(force: true));
+        }
         return true;
       } else {
         App.logger.severe(res.statusCode);
@@ -302,36 +306,6 @@ class _RegisterNamingPageState extends State<RegisterNamingPage> {
   }
 
   Future<String> _getFirebaseDeviceToken() async {
-    const int waitingSecs = 3;
-
-    App.logger.info("starts fetching Firebase Token");
-    String deviceToken = "";
-
-    try {
-      final cancellableOperation = CancelableOperation.fromFuture(
-        FirebaseMessaging.instance.getToken(),
-        onCancel: () {
-          deviceToken = "";
-          return;
-        },
-      ).then((token) {
-        deviceToken = token ?? "";
-      });
-
-      Timer(Duration(seconds: waitingSecs), (() {
-        if (deviceToken.isEmpty) {
-          App.logger.info("FCM timeout (${waitingSecs}s), handled by VoceChat");
-          cancellableOperation.cancel();
-        }
-      }));
-
-      await Future.delayed(Duration(seconds: waitingSecs));
-      App.logger.info("finishes fetching Firebase Token");
-      return deviceToken;
-    } catch (e) {
-      App.logger.warning(e);
-      deviceToken = "";
-    }
-    return deviceToken;
+    return FcmService.instance.getDeviceToken();
   }
 }

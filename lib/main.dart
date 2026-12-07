@@ -3,9 +3,7 @@ import 'dart:io';
 import 'dart:ui';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
-import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:vocechat_client/l10n/app_localizations.dart';
@@ -19,10 +17,10 @@ import 'package:vocechat_client/dao/org_dao/chat_server.dart';
 import 'package:vocechat_client/dao/org_dao/status.dart';
 import 'package:vocechat_client/dao/org_dao/userdb.dart';
 import 'package:vocechat_client/event_bus_objects/push_to_chat_event.dart';
-import 'package:vocechat_client/firebase_options.dart';
 import 'package:vocechat_client/globals.dart';
 import 'package:vocechat_client/services/auth_service.dart';
 import 'package:vocechat_client/services/db.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/persistent_connection/sse.dart';
 import 'package:vocechat_client/services/persistent_connection/web_socket.dart';
 import 'package:vocechat_client/services/status_service.dart';
@@ -40,7 +38,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = _VoceChatHttpOverrides();
 
-  await _setUpFirebaseNotification();
+  await FcmService.instance.initialize();
 
   App.logger.setLevel(Level.CONFIG, includeCallerInfo: true);
 
@@ -88,35 +86,6 @@ Future<void> main() async {
   });
 }
 
-Future<void> _setUpFirebaseNotification() async {
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-  FirebaseMessaging messaging = FirebaseMessaging.instance;
-  NotificationSettings settings = await messaging.requestPermission(
-    alert: true,
-    announcement: false,
-    badge: true,
-    carPlay: false,
-    criticalAlert: false,
-    provisional: false,
-    sound: true,
-  );
-  if (settings.authorizationStatus == AuthorizationStatus.authorized) {
-    if (kDebugMode) {
-      print('User granted permission');
-    }
-  } else if (settings.authorizationStatus == AuthorizationStatus.provisional) {
-    if (kDebugMode) {
-      print('User granted provisional permission');
-    }
-  } else {
-    if (kDebugMode) {
-      print('User declined or has not accepted permission');
-    }
-  }
-}
-
 // ignore: must_be_immutable
 class VoceChatApp extends StatefulWidget {
   VoceChatApp({required this.defaultHome, Key? key}) : super(key: key);
@@ -150,6 +119,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
   ConnectivityResult? _lastConnectivityResult;
 
   bool _firstTimeRefreshSinceAppOpens = true;
+  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
 
   @override
   void initState() {
@@ -168,6 +138,10 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
 
     _handleInitialNotification();
     _setupForegroundNotification();
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(FcmService.instance.requestNotificationPermission());
+    });
   }
 
   @override
@@ -180,6 +154,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _lifecycleState = state;
     switch (state) {
       case AppLifecycleState.resumed:
         App.logger.info('App lifecycle: app resumed');
@@ -285,6 +260,14 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
   }
 
   Future<void> _handleInitialNotification() async {
+    FcmService.instance.onLocalNotificationTapped = _handleNotificationData;
+
+    final localInitialData =
+        await FcmService.instance.getInitialLocalNotification();
+    if (localInitialData != null) {
+      _handleNotificationData(localInitialData);
+    }
+
     RemoteMessage? initialMessage =
         await FirebaseMessaging.instance.getInitialMessage();
 
@@ -297,47 +280,38 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
         .listen(_handleRemoteNotificationMessage);
   }
 
-  /// Currently do nothing to foreground notifications,
-  /// but keep this function for potential future use.
   void _setupForegroundNotification() {
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-      print("FCM received: ${message.data}");
-
-      if (kDebugMode) {
-        print('Got a message whilst in the foreground!');
-        print('Message data: ${message.data}');
-      }
-
-      if (message.notification != null) {
-        if (kDebugMode) {
-          print(
-              'Message also contained a notification: ${message.notification?.body}');
-        }
-      }
+      unawaited(
+          FcmService.instance.handleForegroundMessage(message, _lifecycleState));
     });
   }
 
   void _handleRemoteNotificationMessage(RemoteMessage message) async {
-    final notificationServerId = message.data['vocechat_server_id'];
+    await _handleNotificationData(message.data);
+  }
 
-    // [currentServerId] might be empty.
-    // TODO: change to more formal way of storaging server id.
-    // final currentServerId = App.app.chatServerM.serverId;
+  Future<void> _handleNotificationData(Map<String, dynamic> data) async {
+    final notificationServerId = data['vocechat_server_id']?.toString();
+    final currentUserDb = App.app.userDb;
+    if (currentUserDb == null) return;
 
-    final currentServerId = App.app.userDb!.dbName.split("_").first;
+    final currentServerId = currentUserDb.dbName.split("_").first;
 
     if (currentServerId.isEmpty) return;
 
     int? uid, gid;
-    if (message.data.containsKey("vocechat_to_gid")) {
+    if (data.containsKey("vocechat_to_gid")) {
       // channel notification
-      gid = int.tryParse(message.data['vocechat_to_gid'] as String? ?? "");
+      gid = int.tryParse(data['vocechat_to_gid']?.toString() ?? "");
     } else {
       // private notification
-      uid = int.tryParse(message.data['vocechat_from_uid'] as String? ?? "");
+      uid = int.tryParse(data['vocechat_from_uid']?.toString() ?? "");
     }
 
-    if (notificationServerId != currentServerId) {
+    if (notificationServerId != null &&
+        notificationServerId.isNotEmpty &&
+        notificationServerId != currentServerId) {
       final userDbs = await UserDbMDao.dao.getList();
       if (userDbs == null) return;
       for (final userDb in userDbs) {
@@ -466,6 +440,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
                 forceRefresh: _firstTimeRefreshSinceAppOpens)) {
               _firstTimeRefreshSinceAppOpens = false;
               await App.app.chatService.initPersistentConnection();
+              unawaited(FcmService.instance.syncTokenToServer());
             } else {
               await VoceSse().close();
               await VoceWebSocket().close();

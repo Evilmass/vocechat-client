@@ -126,8 +126,8 @@ class _FirebaseSettingPageState extends State<FirebaseSettingPage> {
 
   void _onSubmit() async {
     AdminFcm req;
-    if (_enabled = false) {
-      req = AdminFcm(enabled: false);
+    if (!_enabled) {
+      req = AdminFcm(enabled: false, useOfficial: false);
     } else {
       final tokenUrl = _tokenUrlController.text.trim();
       final projectId = _projectIdController.text.trim();
@@ -139,6 +139,8 @@ class _FirebaseSettingPageState extends State<FirebaseSettingPage> {
           privateKey.isNotEmpty &&
           clientEmail.isNotEmpty) {
         req = AdminFcm(
+            enabled: true,
+            useOfficial: false,
             tokenUrl: tokenUrl,
             projectId: projectId,
             privateKey: privateKey,
@@ -176,9 +178,9 @@ class _FirebaseSettingPageState extends State<FirebaseSettingPage> {
           _enabled = true;
         });
         _tokenUrlController.text = fcmConfigs.tokenUrl;
-        _projectIdController.text = fcmConfigs.projectId!;
-        _privateKeyController.text = fcmConfigs.privateKey!;
-        _clientEmailController.text = fcmConfigs.clientEmail!;
+        _projectIdController.text = fcmConfigs.projectId ?? "";
+        _privateKeyController.text = fcmConfigs.privateKey ?? "";
+        _clientEmailController.text = fcmConfigs.clientEmail ?? "";
       } else {
         setState(() {
           _enabled = false;
