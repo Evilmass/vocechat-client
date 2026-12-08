@@ -52,10 +52,13 @@ class ChatPageController {
 
   // UI variables
   ValueNotifier<bool> isLoadingNotifier = ValueNotifier(false);
-  Set<VoidCallback> _scrollToBottomListeners = {};
+  final Set<ScrollToBottomCallback> _scrollToBottomListeners = {};
   ValueNotifier<bool> isLoadingHistory = ValueNotifier(false);
+  ValueNotifier<bool> isRefreshingNotifier = ValueNotifier(false);
   // ValueNotifier<ContactStatus> contactStatusNotifier =
   //     ValueNotifier(ContactStatus.none);
+
+  bool _isDisposed = false;
 
   // Instances of tools
   final ChatMsgDao _chatMsgDao = ChatMsgDao();
@@ -91,6 +94,7 @@ class ChatPageController {
     App.app.chatService.subscribeUsers(onUser);
     App.app.chatService.subscribeMidDelete(onDeleteWithMid);
     App.app.chatService.subscribeLmidDelete(onDeleteWithLocalMid);
+    App.app.chatService.subscribeReady(onReady);
   }
 
   void handleUnsubscriptions() {
@@ -98,10 +102,12 @@ class ChatPageController {
     App.app.chatService.unsubscribeUsers(onUser);
     App.app.chatService.unsubscribeMidDelete(onDeleteWithMid);
     App.app.chatService.unsubscribeLmidDelete(onDeleteWithLocalMid);
+    App.app.chatService.unsubscribeReady(onReady);
   }
 
   /// Must be called after chat page is dismissed.
   void dispose() {
+    _isDisposed = true;
     handleUnsubscriptions();
     _scrollToBottomListeners.clear();
     tileDataList.clear();
@@ -110,17 +116,18 @@ class ChatPageController {
     _avatarMap.clear();
   }
 
-  void notifyScrollToBottomListeners() {
-    for (final listener in _scrollToBottomListeners) {
-      listener();
+  void notifyScrollToBottomListeners({bool jump = false}) {
+    for (final listener in List<ScrollToBottomCallback>.from(
+        _scrollToBottomListeners)) {
+      listener(jump: jump);
     }
   }
 
-  void addScrollToBottomListener(VoidCallback listener) {
+  void addScrollToBottomListener(ScrollToBottomCallback listener) {
     _scrollToBottomListeners.add(listener);
   }
 
-  void removeScrollToBottomListener(VoidCallback listener) {
+  void removeScrollToBottomListener(ScrollToBottomCallback listener) {
     _scrollToBottomListeners.remove(listener);
   }
 
@@ -133,6 +140,8 @@ class ChatPageController {
   }
 
   Future<void> updateReadIndex(int mid) async {
+    if (mid <= 0) return;
+
     if (isChannel) {
       final gid = groupInfoMNotifier!.value.gid;
       App.app.chatService.addGroupReadIndex(mid, gid);
@@ -232,11 +241,12 @@ class ChatPageController {
   }
 
   Future<void> loadHistory({bool enableServerHistory = true}) async {
-    if (isLoadingHistory.value) return;
+    if (_isDisposed || isLoadingHistory.value) return;
 
     App.logger.info("Loading history");
 
     isLoadingHistory.value = true;
+    final wasEmpty = tileDataList.isEmpty;
 
     try {
       final msgList = <ChatMsgM>[];
@@ -260,7 +270,9 @@ class ChatPageController {
         await _loadServerHistory(msgList);
       }
 
-      msgList.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      if (_isDisposed) return;
+
+      msgList.sort(_compareNewestFirst);
 
       if (msgList.isNotEmpty) {
         final midList = msgList.map((e) => e.mid).toList();
@@ -269,7 +281,9 @@ class ChatPageController {
       }
 
       for (var msg in msgList) {
+        if (_isDisposed) return;
         final tileData = await prepareTileData(msg);
+        if (_isDisposed) return;
         final msgLocalMid = tileData.chatMsgMNotifier.value.localMid;
         final msgMid = tileData.chatMsgMNotifier.value.mid;
 
@@ -282,17 +296,121 @@ class ChatPageController {
             tileDataList[existingIndex] = tileData;
           }
         } else {
-          insert(findInsertIndex(tileData.chatMsgMNotifier.value), tileData,
+          await insert(
+              findInsertIndex(tileData.chatMsgMNotifier.value), tileData,
               scroll: false);
         }
+      }
+
+      if (wasEmpty && tileDataList.isNotEmpty && !_isDisposed) {
+        notifyScrollToBottomListeners(jump: true);
       }
 
       App.logger.info("History message loaded, length: ${msgList.length}");
     } catch (e) {
       App.logger.severe(e);
+    } finally {
+      isLoadingHistory.value = false;
     }
+  }
 
-    isLoadingHistory.value = false;
+  /// Refresh the latest messages for the active channel/DM and jump back to
+  /// the newest message.
+  Future<void> refreshToLatest(
+      {bool clearAll = false, bool fetchServerLatest = false}) async {
+    if (_isDisposed || isRefreshingNotifier.value) return;
+
+    isRefreshingNotifier.value = true;
+
+    try {
+      if (clearAll) {
+        for (int i = tileDataList.length - 1; i >= 0; i--) {
+          final removedItem = tileDataList.removeAt(i);
+          listKey.currentState?.removeItem(
+            i,
+            (context, animation) =>
+                _buildRemovedItem(removedItem, context, animation),
+            duration: Duration.zero,
+          );
+        }
+        _localMidSet.clear();
+        _pageMeta
+          ..pageSize = defaultPageSize
+          ..pageNumber = 0
+          ..recordCount = -1;
+        _localEnds = false;
+        _serverHasMore = true;
+        _serverBeforeMidInitialized = false;
+        _serverBeforeMid = null;
+
+        await loadHistory(enableServerHistory: fetchServerLatest);
+        if (!_isDisposed) {
+          notifyScrollToBottomListeners(jump: true);
+        }
+        return;
+      }
+
+      if (fetchServerLatest && (isChannel || isUser)) {
+        try {
+          final res = isChannel
+              ? await GroupApi().getHistory(
+                  groupInfoMNotifier!.value.gid, null,
+                  limit: _historyBatchLimit)
+              : await UserApi().getHistory(
+                  userInfoMNotifier!.value.uid, null,
+                  limit: _historyBatchLimit);
+          if (res.statusCode == 200 && res.data is List) {
+            await App.app.chatService.handleServerHistory(res.data);
+          }
+        } catch (e) {
+          App.logger.warning("Failed to fetch latest history on refresh: $e");
+        }
+      }
+
+      if (_isDisposed) return;
+
+      final latestPageMeta = PageMeta()
+        ..pageSize = defaultPageSize
+        ..pageNumber = 1;
+      PageData<ChatMsgM> latestPage;
+      if (isChannel) {
+        latestPage = await _chatMsgDao.paginateLastByGid(
+            latestPageMeta, '', groupInfoMNotifier!.value.gid,
+            withReactions: true);
+      } else if (isUser) {
+        latestPage = await _chatMsgDao.paginateLastByDmUid(
+            latestPageMeta, '', userInfoMNotifier!.value.uid,
+            withReactions: true);
+      } else {
+        return;
+      }
+
+      final latestMsgs =
+          await removeExpiredMsgs(latestPage.records.reversed.toList());
+      latestMsgs.sort(_compareNewestFirst);
+
+      if (_isDisposed) return;
+
+      if (latestMsgs.isNotEmpty) {
+        final maxMid = latestMsgs.map((e) => e.mid).reduce(max);
+        await updateReadIndex(maxMid);
+      }
+
+      for (final msg in latestMsgs) {
+        if (_isDisposed) return;
+        final tileData = await prepareTileData(msg);
+        if (_isDisposed) return;
+        await insert(findInsertIndex(msg), tileData, scroll: false);
+      }
+
+      if (!_isDisposed) {
+        notifyScrollToBottomListeners(jump: true);
+      }
+    } catch (e) {
+      App.logger.severe("Failed to refresh chat to latest: $e");
+    } finally {
+      isRefreshingNotifier.value = false;
+    }
   }
 
   Future<void> _recursivelyLoadHistory(List<ChatMsgM> msgList) async {
@@ -392,7 +510,9 @@ class ChatPageController {
   ///
   /// Only called after [prepare] is called, usually when new message arrives.
   Future<void> insert(int index, MsgTileData tileData,
-      {bool scroll = true}) async {
+      {bool scroll = true, bool jump = false}) async {
+    if (_isDisposed) return;
+
     // Check if any local messages of type reply has the same localMid as the
     // newly inserted message, if so, update the local reply message.
     for (final localTileData in tileDataList) {
@@ -404,21 +524,26 @@ class ChatPageController {
       }
     }
 
-    if (_localMidSet.contains(tileData.chatMsgMNotifier.value.localMid)) {
+    final msgLocalMid = tileData.chatMsgMNotifier.value.localMid;
+    final msgMid = tileData.chatMsgMNotifier.value.mid;
+    final existingIndex = tileDataList.indexWhere((element) =>
+        element.chatMsgMNotifier.value.localMid == msgLocalMid ||
+        (msgMid > 0 && element.chatMsgMNotifier.value.mid == msgMid));
+
+    if (_localMidSet.contains(msgLocalMid) || existingIndex >= 0) {
       // duplicated
-      final index = tileDataList.indexWhere((element) =>
-          element.chatMsgMNotifier.value.localMid ==
-          tileData.chatMsgMNotifier.value.localMid);
-      if (index >= 0) {
-        await checkAndUpdateTileData(index, tileData);
+      if (existingIndex >= 0) {
+        _localMidSet.add(msgLocalMid);
+        await checkAndUpdateTileData(existingIndex, tileData);
       }
     } else {
-      _localMidSet.add(tileData.chatMsgMNotifier.value.localMid);
-      tileDataList.insert(index, tileData);
-      listKey.currentState?.insertItem(index);
+      final safeIndex = index.clamp(0, tileDataList.length);
+      _localMidSet.add(msgLocalMid);
+      tileDataList.insert(safeIndex, tileData);
+      listKey.currentState?.insertItem(safeIndex);
 
-      if (scroll) {
-        notifyScrollToBottomListeners();
+      if (scroll && !_isDisposed) {
+        notifyScrollToBottomListeners(jump: jump);
       }
     }
   }
@@ -455,17 +580,22 @@ class ChatPageController {
   /// Includes all messages except *delete* type of *reaction* messages.
   Future<void> onMessage(ChatMsgM chatMsgM, bool afterReady,
       {bool? snippetOnly}) async {
-    if (snippetOnly ?? false) return;
+    if (_isDisposed || (snippetOnly ?? false)) return;
 
     if (isChannel && chatMsgM.gid == groupInfoMNotifier!.value.gid ||
         isUser && chatMsgM.dmUid == userInfoMNotifier!.value.uid) {
       final tileData = await prepareTileData(chatMsgM);
+      if (_isDisposed) return;
       taskQueue.add(() async {
-        insert(findInsertIndex(chatMsgM), tileData);
+        await insert(findInsertIndex(chatMsgM), tileData);
       });
 
       await updateReadIndex(chatMsgM.mid);
     }
+  }
+
+  Future<void> onReady({bool clearAll = false}) async {
+    await refreshToLatest(clearAll: clearAll, fetchServerLatest: false);
   }
 
   Future<void> onUser(
@@ -500,10 +630,17 @@ class ChatPageController {
     }
   }
 
+  int _compareNewestFirst(ChatMsgM a, ChatMsgM b) {
+    final timeCompare = b.createdAt.compareTo(a.createdAt);
+    if (timeCompare != 0) return timeCompare;
+    return b.mid.compareTo(a.mid);
+  }
+
   int findInsertIndex(ChatMsgM chatMsgM) {
     int index = 0;
     for (final tileData in tileDataList) {
-      if (tileData.chatMsgMNotifier.value.createdAt > chatMsgM.createdAt) {
+      final existing = tileData.chatMsgMNotifier.value;
+      if (_compareNewestFirst(existing, chatMsgM) < 0) {
         index++;
       } else {
         break;
@@ -552,6 +689,8 @@ class ChatPageController {
     }
   }
 }
+
+typedef ScrollToBottomCallback = void Function({bool jump});
 
 typedef RemovedItemBuilder<T> = Widget Function(
     T item, BuildContext context, Animation<double> animation);

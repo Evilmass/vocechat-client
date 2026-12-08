@@ -20,6 +20,7 @@ import 'package:vocechat_client/globals.dart' as globals;
 import 'package:vocechat_client/models/ui_models/chat_page_controller.dart';
 import 'package:vocechat_client/models/ui_models/chat_tile_data.dart';
 import 'package:vocechat_client/services/fcm_service.dart';
+import 'package:vocechat_client/services/persistent_connection/sse.dart';
 import 'package:vocechat_client/services/task_queue.dart';
 import 'package:vocechat_client/services/voce_chat_service.dart';
 import 'package:vocechat_client/shared_funcs.dart';
@@ -201,18 +202,27 @@ class _ChatsPageState extends State<ChatsPage>
     final sorted = [...pinned, ...unpinned];
 
     return SlidableAutoCloseBehavior(
-      child: ListView.separated(
-        itemCount: sorted.length,
-        itemBuilder: (context, index) {
-          final data = sorted[index];
-          return _buildChatTile(data);
+      child: RefreshIndicator(
+        onRefresh: () async {
+          if (!VoceSse().isConnected && await SharedFuncs.renewAuthToken()) {
+            await App.app.chatService.initPersistentConnection();
+          }
+          await prepareChats();
         },
-        separatorBuilder: (context, index) {
-          return Divider(
-            indent: 80,
-            color: AppColors.grey200,
-          );
-        },
+        child: ListView.separated(
+          physics: const AlwaysScrollableScrollPhysics(),
+          itemCount: sorted.length,
+          itemBuilder: (context, index) {
+            final data = sorted[index];
+            return _buildChatTile(data);
+          },
+          separatorBuilder: (context, index) {
+            return Divider(
+              indent: 80,
+              color: AppColors.grey200,
+            );
+          },
+        ),
       ),
     );
   }

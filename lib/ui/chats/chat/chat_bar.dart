@@ -16,14 +16,18 @@ class ChatBar extends StatefulWidget implements PreferredSizeWidget {
   final ValueNotifier<GroupInfoM>? groupInfoNotifier;
   final ValueNotifier<int>? unreadCount;
   final ValueNotifier<UserInfoM>? userInfoNotifier;
+  final ValueNotifier<bool>? isRefreshingNotifier;
 
   final VoidCallback onPop;
+  final Future<void> Function()? onRefresh;
 
   late final bool _isGroup;
 
   ChatBar(
       {Key? key,
       required this.onPop,
+      this.onRefresh,
+      this.isRefreshingNotifier,
       this.groupInfoNotifier,
       required this.unreadCount,
       this.userInfoNotifier})
@@ -197,8 +201,36 @@ class _ChatBarState extends State<ChatBar> {
     }
   }
 
+  Widget _buildRefreshAction() {
+    if (widget.onRefresh == null) {
+      return const SizedBox.shrink();
+    }
+
+    if (widget.isRefreshingNotifier == null) {
+      return CupertinoButton(
+        padding: EdgeInsets.zero,
+        onPressed: () => widget.onRefresh?.call(),
+        child: Icon(Icons.refresh, size: 20, color: AppColors.grey500),
+      );
+    }
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: widget.isRefreshingNotifier!,
+      builder: (context, isRefreshing, _) {
+        return CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: isRefreshing ? null : () => widget.onRefresh?.call(),
+          child: isRefreshing
+              ? const CupertinoActivityIndicator(radius: 9)
+              : Icon(Icons.refresh, size: 20, color: AppColors.grey500),
+        );
+      },
+    );
+  }
+
   List<Widget> _buildChannelActions(BuildContext context) {
     return [
+      if (widget.onRefresh != null) _buildRefreshAction(),
       // Builder(builder: (context) {
       //   return CupertinoButton(
       //       padding: EdgeInsets.zero,
@@ -222,7 +254,9 @@ class _ChatBarState extends State<ChatBar> {
 
   List<Widget> _buildDmActions(BuildContext context) {
     return [
+      if (widget.onRefresh != null) _buildRefreshAction(),
       CupertinoButton(
+          padding: EdgeInsets.zero,
           onPressed: () async {
             Navigator.push(
                 context,

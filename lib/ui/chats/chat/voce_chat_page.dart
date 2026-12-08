@@ -17,6 +17,8 @@ import 'package:vocechat_client/dao/init_dao/chat_msg.dart';
 import 'package:vocechat_client/dao/init_dao/contacts.dart';
 import 'package:vocechat_client/dao/init_dao/group_info.dart';
 import 'package:vocechat_client/dao/init_dao/user_info.dart';
+import 'package:vocechat_client/dao/org_dao/chat_server.dart';
+import 'package:vocechat_client/event_bus_objects/push_to_chat_event.dart';
 import 'package:vocechat_client/globals.dart' as globals;
 import 'package:vocechat_client/models/ui_models/chat_page_controller.dart';
 import 'package:vocechat_client/models/ui_models/msg_tile_data.dart';
@@ -81,7 +83,7 @@ class VoceChatPage extends StatefulWidget {
 }
 
 class _VoceChatPageState extends State<VoceChatPage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   // actions
   final ValueNotifier<bool> selectEnabled = ValueNotifier(false);
 
@@ -112,6 +114,9 @@ class _VoceChatPageState extends State<VoceChatPage>
   /// The animation controller for the message tile.
   late final AnimationController _aniController;
 
+  bool _pausedWhileInChat = false;
+  StreamSubscription<PushToChatEvent>? _pushToChatSub;
+
   void showBusyDialog() {
     _isBusy.value = true;
   }
@@ -123,15 +128,14 @@ class _VoceChatPageState extends State<VoceChatPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
 
     FcmService.instance.enterChat(
       uid: widget.isUser ? widget.userInfoNotifier?.value.uid : null,
       gid: widget.isChannel ? widget.groupInfoNotifier?.value.gid : null,
     );
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _scrollController.jumpTo(0);
-    });
+    _scrollToBottom(jump: true);
 
     widget.controller.addScrollToBottomListener(_scrollToBottom);
 
@@ -144,10 +148,34 @@ class _VoceChatPageState extends State<VoceChatPage>
     enableContact.value =
         App.app.chatServerM.properties.commonInfo?.contactVerificationEnable ==
             true;
-    App.app.chatService.subscribeChatServer((chatServerM) async {
-      enableContact.value =
-          chatServerM.properties.commonInfo?.contactVerificationEnable == true;
+    App.app.chatService.subscribeChatServer(_onChatServerChanged);
+
+    _pushToChatSub = globals.eventBus.on<PushToChatEvent>().listen((event) {
+      final matchesChannel = widget.isChannel &&
+          event.gid != null &&
+          event.gid == widget.groupInfoNotifier?.value.gid;
+      final matchesUser = widget.isUser &&
+          event.uid != null &&
+          event.uid == widget.userInfoNotifier?.value.uid;
+      if (matchesChannel || matchesUser) {
+        unawaited(widget.controller.refreshToLatest(fetchServerLatest: true));
+      }
     });
+  }
+
+  Future<void> _onChatServerChanged(ChatServerM chatServerM) async {
+    enableContact.value =
+        chatServerM.properties.commonInfo?.contactVerificationEnable == true;
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _pausedWhileInChat = true;
+    } else if (state == AppLifecycleState.resumed && _pausedWhileInChat) {
+      _pausedWhileInChat = false;
+      _scrollToBottom(jump: true);
+    }
   }
 
   @override
@@ -157,6 +185,9 @@ class _VoceChatPageState extends State<VoceChatPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _pushToChatSub?.cancel();
+
     FcmService.instance.leaveChat(
       uid: widget.isUser ? widget.userInfoNotifier?.value.uid : null,
       gid: widget.isChannel ? widget.groupInfoNotifier?.value.gid : null,
@@ -164,12 +195,10 @@ class _VoceChatPageState extends State<VoceChatPage>
     VoceAudioService().clear();
     widget.controller.removeScrollToBottomListener(_scrollToBottom);
 
+    _scrollController.dispose();
     _aniController.dispose();
 
-    App.app.chatService.unsubscribeChatServer((chatServerM) async {
-      enableContact.value =
-          chatServerM.properties.commonInfo?.contactVerificationEnable == true;
-    });
+    App.app.chatService.unsubscribeChatServer(_onChatServerChanged);
 
     super.dispose();
   }
@@ -182,6 +211,9 @@ class _VoceChatPageState extends State<VoceChatPage>
         groupInfoNotifier: widget.groupInfoNotifier,
         userInfoNotifier: widget.userInfoNotifier,
         unreadCount: globals.unreadCountSum,
+        isRefreshingNotifier: widget.controller.isRefreshingNotifier,
+        onRefresh: () =>
+            widget.controller.refreshToLatest(fetchServerLatest: true),
         onPop: () {
           Navigator.of(context).pop();
         },
@@ -782,9 +814,23 @@ class _VoceChatPageState extends State<VoceChatPage>
     return false;
   }
 
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((value) {
-      if (_scrollController.hasClients) {
+  void _scrollToBottom({bool jump = false}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) {
+        return;
+      }
+      if (jump) {
+        _scrollController.jumpTo(0);
+        // Re-verify on the following frame in case AnimatedList or media layout
+        // changed extents while jumping back from older history.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _scrollController.hasClients &&
+              _scrollController.offset != 0) {
+            _scrollController.jumpTo(0);
+          }
+        });
+      } else {
         _scrollController.animateTo(
           0,
           duration: const Duration(milliseconds: 100),
