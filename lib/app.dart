@@ -72,6 +72,7 @@ class App {
     authService?.dispose();
     chatService.dispose();
     statusService?.dispose();
+    FcmService.instance.clearActiveChats();
 
     userDb = userDbM;
     statusService = StatusService();
@@ -93,6 +94,7 @@ class App {
     if (authService != null) {
       if (await SharedFuncs.renewAuthToken()) {
         await chatService.initPersistentConnection();
+        unawaited(FcmService.instance.startKeepAliveService());
         unawaited(FcmService.instance.syncTokenToServer(force: true));
       }
     }

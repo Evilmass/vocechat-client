@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_messages_name">VoceChat 消息通知</string>
+    <string name="notification_channel_messages_desc">新消息弹窗与锁屏通知提醒</string>
+    <string name="notification_channel_service_name">后台消息连接服务</string>
+    <string name="notification_channel_service_desc">保持后台连接以便及时接收新消息通知</string>
+    <string name="keep_alive_service_title">VoceChat</string>
+    <string name="keep_alive_service_text">正在后台保持连接以接收新消息通知</string>
+</resources>

@@ -1,10 +1,9 @@
 package com.privoce.vocechatclient
 
-import android.app.NotificationManager
-import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import androidx.annotation.NonNull
+import androidx.lifecycle.Lifecycle
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -16,10 +15,12 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var notificationMethodChannel: MethodChannel? = null
     private var pendingLocalNotificationData: Map<String, String>? = null
+    private var keepAliveEnabled: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         VoceChatNotificationHelper.ensureNotificationChannel(this)
+        VoceChatNotificationHelper.ensureServiceNotificationChannel(this)
         pendingLocalNotificationData =
             VoceChatNotificationHelper.extractLocalNotificationData(intent)
     }
@@ -34,6 +35,7 @@ class MainActivity : FlutterFragmentActivity() {
                 when (call.method) {
                     "ensureChannel" -> {
                         VoceChatNotificationHelper.ensureNotificationChannel(this@MainActivity)
+                        VoceChatNotificationHelper.ensureServiceNotificationChannel(this@MainActivity)
                         result.success(true)
                     }
                     "isDeviceInteractive" -> {
@@ -42,23 +44,40 @@ class MainActivity : FlutterFragmentActivity() {
                     "isDeviceLocked" -> {
                         result.success(VoceChatNotificationHelper.isDeviceLocked(this@MainActivity))
                     }
+                    "areNotificationsEnabled" -> {
+                        result.success(VoceChatNotificationHelper.areNotificationsEnabled(this@MainActivity))
+                    }
                     "showNotification" -> {
                         val title = call.argument<String>("title") ?: "VoceChat"
                         val body = call.argument<String>("body") ?: ""
-                        val rawData = call.argument<Map<*, *>>("data")
-                        val data = HashMap<String, String>()
-                        rawData?.forEach { (key, value) ->
-                            if (key != null && value != null) {
-                                data[key.toString()] = value.toString()
-                            }
-                        }
+                        val data = parseStringMap(call.argument<Map<*, *>>("data"))
                         val shown = VoceChatNotificationHelper.showMessageNotification(
-                            this@MainActivity,
+                            applicationContext,
                             title,
                             body,
                             data
                         )
                         result.success(shown)
+                    }
+                    "markNotificationHandled" -> {
+                        val body = call.argument<String>("body") ?: ""
+                        val data = parseStringMap(call.argument<Map<*, *>>("data"))
+                        VoceChatNotificationHelper.markMessageNotified(body, data)
+                        result.success(true)
+                    }
+                    "startKeepAliveService" -> {
+                        keepAliveEnabled = true
+                        val started = if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            VoceChatKeepAliveService.start(this@MainActivity)
+                        } else {
+                            false
+                        }
+                        result.success(started)
+                    }
+                    "stopKeepAliveService" -> {
+                        keepAliveEnabled = false
+                        VoceChatKeepAliveService.stop(this@MainActivity)
+                        result.success(true)
                     }
                     "getInitialLocalNotification" -> {
                         val data = pendingLocalNotificationData
@@ -68,6 +87,23 @@ class MainActivity : FlutterFragmentActivity() {
                     else -> result.notImplemented()
                 }
             }
+        }
+    }
+
+    private fun parseStringMap(rawData: Map<*, *>?): HashMap<String, String> {
+        val data = HashMap<String, String>()
+        rawData?.forEach { (key, value) ->
+            if (key != null && value != null) {
+                data[key.toString()] = value.toString()
+            }
+        }
+        return data
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (keepAliveEnabled && !VoceChatKeepAliveService.isRunning) {
+            VoceChatKeepAliveService.start(this)
         }
     }
 
@@ -87,17 +123,14 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        // Only clear tray notifications once the screen is actually on and unlocked.
+        if (keepAliveEnabled && !VoceChatKeepAliveService.isRunning) {
+            VoceChatKeepAliveService.start(this)
+        }
+        // Only clear tray message notifications once the screen is actually on and unlocked.
         if (VoceChatNotificationHelper.isDeviceInteractive(this) &&
             !VoceChatNotificationHelper.isDeviceLocked(this)
         ) {
-            closeAllNotifications()
+            VoceChatNotificationHelper.cancelMessageNotifications(this)
         }
-    }
-
-    private fun closeAllNotifications() {
-        val notificationManager =
-            getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancelAll()
     }
 }

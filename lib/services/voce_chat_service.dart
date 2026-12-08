@@ -33,6 +33,7 @@ import 'package:vocechat_client/globals.dart';
 import 'package:vocechat_client/globals.dart' as globals;
 import 'package:vocechat_client/main.dart';
 import 'package:vocechat_client/models/local_kits.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/file_handler.dart';
 import 'package:vocechat_client/services/file_handler/audio_file_handler.dart';
 import 'package:vocechat_client/services/persistent_connection/sse.dart';
@@ -98,6 +99,7 @@ class VoceChatService {
   late Timer readIndexTimer;
 
   bool afterReady = false;
+  bool _hasCompletedInitialReady = false;
 
   final Map<int, ChatMsgM> dmInfoMap = {}; // {uid: createdAt}
 
@@ -787,6 +789,7 @@ class VoceChatService {
     final pendingMaxMid = _computeMaxMid();
     deleteMemoryMsgs();
 
+    final newlySavedMsgs = msgMap.values.toList();
     final reactionsSaved = await saveReactions();
     final msgsSaved = await saveChatMsgs();
     await saveDmInfoMap();
@@ -798,10 +801,16 @@ class VoceChatService {
       await saveMaxMid(pendingMaxMid);
     }
 
+    final shouldNotifyBatch = _hasCompletedInitialReady;
+    _hasCompletedInitialReady = true;
     afterReady = true;
 
     App.app.statusService?.fireSseLoading(PersConnStatus.successful);
     fireReady();
+
+    if (shouldNotifyBatch && msgsSaved && newlySavedMsgs.isNotEmpty) {
+      unawaited(FcmService.instance.handleIncomingSseMessagesBatch(newlySavedMsgs));
+    }
   }
 
   void deleteMemoryMsgs() {
@@ -1648,6 +1657,7 @@ class VoceChatService {
         });
 
         await UserDbMDao.dao.updateMaxMid(App.app.userDb!.id, dbMsgM.mid);
+        unawaited(FcmService.instance.handleIncomingSseMessage(dbMsgM));
       });
     } else {
       msgMap.addAll({chatMsgM.mid: chatMsgM});

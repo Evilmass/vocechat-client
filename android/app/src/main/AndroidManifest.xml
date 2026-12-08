@@ -21,6 +21,9 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING" />
     <!-- Provide required visibility configuration for API level 30 and above -->
     <!-- <queries>
         <intent>
@@ -119,6 +122,12 @@
             </intent-filter>
 
         </activity>
+        <service
+            android:name=".VoceChatKeepAliveService"
+            android:enabled="true"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="remoteMessaging" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="vocechat_messages" />

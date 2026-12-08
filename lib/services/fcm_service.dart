@@ -1,14 +1,24 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:vocechat_client/api/lib/token_api.dart';
 import 'package:vocechat_client/app.dart';
+import 'package:vocechat_client/app_consts.dart';
+import 'package:vocechat_client/dao/init_dao/chat_msg.dart';
+import 'package:vocechat_client/dao/init_dao/group_info.dart';
+import 'package:vocechat_client/dao/init_dao/properties_models/user_settings/user_settings.dart';
+import 'package:vocechat_client/dao/init_dao/user_info.dart';
+import 'package:vocechat_client/dao/init_dao/user_settings.dart';
 import 'package:vocechat_client/firebase_options.dart';
+import 'package:vocechat_client/globals.dart' as globals;
+import 'package:vocechat_client/shared_funcs.dart';
 
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
@@ -37,7 +47,8 @@ class FcmService {
   static const MethodChannel _androidNotificationChannel =
       MethodChannel('com.privoce.vocechatclient/notifications');
 
-  bool _initialized = false;
+  bool _localChannelInitialized = false;
+  bool _firebaseInitialized = false;
   bool _permissionRequested = false;
   bool _isSyncingToken = false;
   String? _lastUploadedToken;
@@ -45,20 +56,50 @@ class FcmService {
   Timer? _retryTimer;
   StreamSubscription<String>? _tokenRefreshSub;
 
+  AppLifecycleState _lifecycleState = AppLifecycleState.resumed;
+  final List<String> _activeChatStack = [];
+
   void Function(Map<String, dynamic> data)? onLocalNotificationTapped;
 
+  bool get isFirebaseReady => _firebaseInitialized;
+
+  void updateAppLifecycleState(AppLifecycleState state) {
+    _lifecycleState = state;
+  }
+
+  String? _chatKey({int? uid, int? gid}) {
+    if (gid != null && gid >= 0) return "G:$gid";
+    if (uid != null && uid >= 0) return "U:$uid";
+    return null;
+  }
+
+  void enterChat({int? uid, int? gid}) {
+    final key = _chatKey(uid: uid, gid: gid);
+    if (key == null) return;
+    _activeChatStack.add(key);
+  }
+
+  void leaveChat({int? uid, int? gid}) {
+    final key = _chatKey(uid: uid, gid: gid);
+    if (key == null) return;
+    final idx = _activeChatStack.lastIndexOf(key);
+    if (idx >= 0) {
+      _activeChatStack.removeAt(idx);
+    }
+  }
+
+  void clearActiveChats() {
+    _activeChatStack.clear();
+  }
+
+  bool isViewingChat({int? uid, int? gid}) {
+    final key = _chatKey(uid: uid, gid: gid);
+    if (key == null || _activeChatStack.isEmpty) return false;
+    return _activeChatStack.last == key;
+  }
+
   Future<void> initialize() async {
-    if (_initialized) return;
-
-    try {
-      if (Firebase.apps.isEmpty) {
-        await Firebase.initializeApp(
-          options: DefaultFirebaseOptions.currentPlatform,
-        );
-      }
-
-      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-
+    if (!_localChannelInitialized) {
       await ensureAndroidNotificationChannel();
 
       if (!kIsWeb && Platform.isAndroid) {
@@ -69,6 +110,19 @@ class FcmService {
           }
         });
       }
+      _localChannelInitialized = true;
+    }
+
+    if (_firebaseInitialized) return;
+
+    try {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        );
+      }
+
+      FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
 
       _tokenRefreshSub ??=
           FirebaseMessaging.instance.onTokenRefresh.listen((newToken) {
@@ -76,9 +130,9 @@ class FcmService {
         unawaited(syncTokenToServer(token: newToken, force: true));
       });
 
-      _initialized = true;
+      _firebaseInitialized = true;
     } catch (e) {
-      App.logger.severe("Failed to initialize FCM service: $e");
+      App.logger.severe("Failed to initialize Firebase/FCM service: $e");
     }
   }
 
@@ -91,14 +145,54 @@ class FcmService {
     }
   }
 
+  Future<void> startKeepAliveService() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _androidNotificationChannel.invokeMethod('startKeepAliveService');
+    } catch (e) {
+      App.logger.warning("Failed to start Android keep-alive service: $e");
+    }
+  }
+
+  Future<void> stopKeepAliveService() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _androidNotificationChannel.invokeMethod('stopKeepAliveService');
+    } catch (e) {
+      App.logger.warning("Failed to stop Android keep-alive service: $e");
+    }
+  }
+
   Future<void> requestNotificationPermission() async {
     if (_permissionRequested) return;
     _permissionRequested = true;
 
-    try {
-      if (!_initialized) {
-        await initialize();
+    if (!_localChannelInitialized || !_firebaseInitialized) {
+      await initialize();
+    }
+
+    // Request Android POST_NOTIFICATIONS directly via permission_handler so
+    // local SSE notifications work even if Firebase/GMS is unavailable.
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        var status = await Permission.notification.status;
+        if (!status.isGranted) {
+          status = await Permission.notification.request();
+        }
+        final enabled = await _androidNotificationChannel
+                .invokeMethod<bool>('areNotificationsEnabled') ??
+            status.isGranted;
+        App.logger.info(
+            "Android notification permission: $status, enabled: $enabled");
+      } catch (e) {
+        _permissionRequested = false;
+        App.logger.warning("Failed to request Android notification permission: $e");
       }
+    }
+
+    if (!_firebaseInitialized) return;
+
+    try {
       final settings = await FirebaseMessaging.instance.requestPermission(
         alert: true,
         announcement: false,
@@ -109,10 +203,9 @@ class FcmService {
         sound: true,
       );
       App.logger.info(
-          "Notification permission status: ${settings.authorizationStatus}");
+          "Firebase notification permission status: ${settings.authorizationStatus}");
     } catch (e) {
-      _permissionRequested = false;
-      App.logger.warning("Failed to request notification permission: $e");
+      App.logger.warning("Failed to request Firebase notification permission: $e");
     }
   }
 
@@ -121,8 +214,11 @@ class FcmService {
   }) async {
     App.logger.info("Starts fetching Firebase device token");
     try {
-      if (!_initialized) {
+      if (!_firebaseInitialized) {
         await initialize();
+      }
+      if (!_firebaseInitialized) {
+        return "";
       }
       final token = await FirebaseMessaging.instance
           .getToken()
@@ -239,20 +335,11 @@ class FcmService {
     }
   }
 
-  Future<void> handleForegroundMessage(
-    RemoteMessage message,
-    AppLifecycleState? lifecycleState,
-  ) async {
-    if (kDebugMode) {
-      print("FCM foreground message received: ${message.data}");
-    }
-
-    if (kIsWeb || !Platform.isAndroid) return;
-
-    final title = message.notification?.title ?? "";
-    final body = message.notification?.body ?? "";
-    if (title.isEmpty && body.isEmpty) {
-      return;
+  Future<bool> _isForegroundResumedAndUnlocked(
+      [AppLifecycleState? overrideState]) async {
+    final state = overrideState ?? _lifecycleState;
+    if (state != AppLifecycleState.resumed) {
+      return false;
     }
 
     bool isInteractive = true;
@@ -268,6 +355,42 @@ class FcmService {
       App.logger.warning("Failed to query Android screen/lock state: $e");
     }
 
+    return isInteractive && !isLocked;
+  }
+
+  Future<void> _showAndroidLocalNotification({
+    required String title,
+    required String body,
+    required Map<String, String> data,
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _androidNotificationChannel.invokeMethod('showNotification', {
+        'title': title.isNotEmpty ? title : 'VoceChat',
+        'body': body,
+        'data': data,
+      });
+    } catch (e) {
+      App.logger.warning("Failed to display Android local notification: $e");
+    }
+  }
+
+  Future<void> handleForegroundMessage(
+    RemoteMessage message, [
+    AppLifecycleState? lifecycleState,
+  ]) async {
+    if (kDebugMode) {
+      print("FCM foreground message received: ${message.data}");
+    }
+
+    if (kIsWeb || !Platform.isAndroid) return;
+
+    final title = message.notification?.title ?? "";
+    final body = message.notification?.body ?? "";
+    if (title.isEmpty && body.isEmpty) {
+      return;
+    }
+
     final notificationServerId = message.data['vocechat_server_id']?.toString();
     final currentServerId = App.app.userDb?.dbName.split("_").first;
     final isDifferentServer = notificationServerId != null &&
@@ -276,29 +399,233 @@ class FcmService {
         currentServerId.isNotEmpty &&
         notificationServerId != currentServerId;
 
-    final appNotActive =
-        lifecycleState != null && lifecycleState != AppLifecycleState.resumed;
+    final gid = int.tryParse(message.data['vocechat_to_gid']?.toString() ?? "");
+    final uid = gid == null
+        ? int.tryParse(message.data['vocechat_from_uid']?.toString() ?? "")
+        : null;
 
-    // Show a high-priority lock-screen-visible notification whenever the screen
-    // is off/locked (including during Android's auto-lock grace period), the app
-    // is not actively resumed, or the push belongs to another server account.
-    if (!isInteractive || isLocked || appNotActive || isDifferentServer) {
-      final data = <String, String>{};
-      message.data.forEach((key, value) {
-        if (value != null) {
-          data[key] = value.toString();
-        }
-      });
+    final isForegroundUnlocked =
+        await _isForegroundResumedAndUnlocked(lifecycleState);
+    final viewingSameChat =
+        !isDifferentServer && isViewingChat(uid: uid, gid: gid);
 
-      try {
-        await _androidNotificationChannel.invokeMethod('showNotification', {
-          'title': title.isNotEmpty ? title : 'VoceChat',
-          'body': body,
-          'data': data,
-        });
-      } catch (e) {
-        App.logger.warning("Failed to display Android local notification: $e");
-      }
+    if (isForegroundUnlocked && viewingSameChat) {
+      return;
     }
+
+    final data = <String, String>{};
+    message.data.forEach((key, value) {
+      if (value != null) {
+        data[key] = value.toString();
+      }
+    });
+
+    await _showAndroidLocalNotification(
+      title: title,
+      body: body,
+      data: data,
+    );
+  }
+
+  Future<void> handleIncomingSseMessagesBatch(List<ChatMsgM> messages) async {
+    if (kIsWeb || !Platform.isAndroid || messages.isEmpty) return;
+
+    final selfUid = App.app.userDb?.uid;
+    if (selfUid == null || App.app.userDb?.loggedIn != 1) return;
+
+    final eligible = messages
+        .where((m) =>
+            m.fromUid != selfUid &&
+            !m.expired &&
+            (m.isNormalMsg || m.isReplyMsg))
+        .toList()
+      ..sort((a, b) => a.mid.compareTo(b.mid));
+
+    if (eligible.isEmpty) return;
+
+    // Limit burst notifications after a background reconnect while still
+    // alerting the user to the latest unread messages.
+    final toNotify = eligible.length > 3
+        ? eligible.sublist(eligible.length - 3)
+        : eligible;
+
+    for (final msg in toNotify) {
+      await handleIncomingSseMessage(msg);
+    }
+  }
+
+  Future<void> handleIncomingSseMessage(ChatMsgM msg) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+
+    final userDb = App.app.userDb;
+    if (userDb == null || userDb.loggedIn != 1) return;
+
+    final selfUid = userDb.uid;
+    if (msg.fromUid == selfUid || msg.expired) return;
+    if (!msg.isNormalMsg && !msg.isReplyMsg) return;
+
+    if (await _isMessageMuted(msg, selfUid)) {
+      return;
+    }
+
+    final isForegroundUnlocked = await _isForegroundResumedAndUnlocked();
+    final viewingSameChat = isViewingChat(
+      uid: msg.isGroupMsg ? null : msg.dmUid,
+      gid: msg.isGroupMsg ? msg.gid : null,
+    );
+
+    if (isForegroundUnlocked && viewingSameChat) {
+      return;
+    }
+
+    final senderInfo = await UserInfoDao().getUserByUid(msg.fromUid);
+    final senderName = senderInfo?.userInfo.name.trim().isNotEmpty == true
+        ? senderInfo!.userInfo.name.trim()
+        : "User ${msg.fromUid}";
+
+    final preview = await _buildMessagePreview(msg);
+    if (preview.isEmpty) return;
+
+    late final String title;
+    late final String body;
+    final data = <String, String>{
+      'vocechat_server_id': userDb.dbName.split("_").first,
+      'vocechat_from_uid': msg.fromUid.toString(),
+    };
+    if (msg.mid >= 0) {
+      data['vocechat_mid'] = msg.mid.toString();
+    }
+
+    if (msg.isGroupMsg) {
+      final groupInfo = await GroupInfoDao().getGroupByGid(msg.gid);
+      title = groupInfo?.groupInfo.name.trim().isNotEmpty == true
+          ? groupInfo!.groupInfo.name.trim()
+          : "VoceChat";
+      body = "$senderName: $preview";
+      data['vocechat_to_gid'] = msg.gid.toString();
+    } else {
+      title = senderName;
+      body = preview;
+      data['vocechat_to_uid'] = selfUid.toString();
+    }
+
+    await _showAndroidLocalNotification(
+      title: title,
+      body: body,
+      data: data,
+    );
+  }
+
+  Future<bool> _isMessageMuted(ChatMsgM msg, int selfUid) async {
+    UserSettings? settings = globals.userSettings.value;
+    if (settings.muteGroups == null && settings.muteUsers == null) {
+      settings = await UserSettingsDao().getSettings();
+    }
+    if (settings == null) return false;
+
+    if (msg.isGroupMsg) {
+      if (_mentionsSelf(msg, selfUid)) {
+        return false;
+      }
+      final muteGroups = settings.muteGroups;
+      if (muteGroups != null && muteGroups.containsKey(msg.gid)) {
+        return _isMuteActive(muteGroups[msg.gid]);
+      }
+      return false;
+    } else {
+      final targetUid = msg.dmUid >= 0 ? msg.dmUid : msg.fromUid;
+      final muteUsers = settings.muteUsers;
+      if (muteUsers != null && muteUsers.containsKey(targetUid)) {
+        return _isMuteActive(muteUsers[targetUid]);
+      }
+      return false;
+    }
+  }
+
+  bool _isMuteActive(int? expiredAt) {
+    if (expiredAt == null) return true;
+    if (expiredAt <= 0) return false;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final expiredAtMs =
+        expiredAt < 1000000000000 ? expiredAt * 1000 : expiredAt;
+    return expiredAtMs > nowMs;
+  }
+
+  bool _mentionsSelf(ChatMsgM msg, int selfUid) {
+    try {
+      if (msg.detail.isEmpty) return false;
+      final detailMap = json.decode(msg.detail);
+      if (detailMap is! Map) return false;
+      final properties = detailMap['properties'];
+      if (properties is! Map) return false;
+      final mentions = properties['mentions'];
+      if (mentions is! List) return false;
+      return mentions
+          .any((m) => m == selfUid || m?.toString() == selfUid.toString());
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> _buildMessagePreview(ChatMsgM msg) async {
+    final isZh = PlatformDispatcher.instance.locale.languageCode
+        .toLowerCase()
+        .startsWith('zh');
+    final fallbackText = isZh ? '发来一条新消息' : 'You have a new message';
+
+    try {
+      if (msg.detail.isEmpty) return fallbackText;
+      final detailMap = json.decode(msg.detail);
+      if (detailMap is! Map) return fallbackText;
+
+      final contentType = detailMap['content_type']?.toString() ?? '';
+      final content = detailMap['content']?.toString() ?? '';
+      final properties =
+          detailMap['properties'] is Map ? detailMap['properties'] as Map : null;
+
+      switch (contentType) {
+        case typeText:
+          final parsed = await SharedFuncs.parseMention(content);
+          final normalized = parsed.replaceAll(RegExp(r'\s+'), ' ').trim();
+          return normalized.isNotEmpty
+              ? _truncate(normalized)
+              : fallbackText;
+        case typeMarkdown:
+          final normalized = content.replaceAll(RegExp(r'\s+'), ' ').trim();
+          return normalized.isNotEmpty
+              ? _truncate(normalized)
+              : fallbackText;
+        case typeAudio:
+          return isZh ? '[语音消息]' : '[Voice message]';
+        case typeArchive:
+          return isZh ? '[聊天记录]' : '[Forwarded messages]';
+        case typeFile:
+          final mime =
+              properties?['content_type']?.toString().toLowerCase() ?? '';
+          final fileName = properties?['name']?.toString().trim() ?? '';
+          if (mime.startsWith('image/')) {
+            return isZh ? '[图片]' : '[Image]';
+          }
+          if (mime.startsWith('video/')) {
+            return isZh ? '[视频]' : '[Video]';
+          }
+          if (fileName.isNotEmpty) {
+            return _truncate(isZh ? '[文件] $fileName' : '[File] $fileName');
+          }
+          return isZh ? '[文件]' : '[File]';
+        default:
+          final normalized = content.replaceAll(RegExp(r'\s+'), ' ').trim();
+          return normalized.isNotEmpty
+              ? _truncate(normalized)
+              : fallbackText;
+      }
+    } catch (_) {
+      return fallbackText;
+    }
+  }
+
+  String _truncate(String text, {int maxLen = 160}) {
+    if (text.length <= maxLen) return text;
+    return "${text.substring(0, maxLen - 1)}…";
   }
 }

@@ -155,6 +155,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycleState = state;
+    FcmService.instance.updateAppLifecycleState(state);
     switch (state) {
       case AppLifecycleState.resumed:
         App.logger.info('App lifecycle: app resumed');
@@ -268,23 +269,38 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
       _handleNotificationData(localInitialData);
     }
 
-    RemoteMessage? initialMessage =
-        await FirebaseMessaging.instance.getInitialMessage();
-
-    if (initialMessage != null) {
-      _handleRemoteNotificationMessage(initialMessage);
+    if (!FcmService.instance.isFirebaseReady) {
+      return;
     }
 
-    // notification from background, but not terminated state.
-    FirebaseMessaging.onMessageOpenedApp
-        .listen(_handleRemoteNotificationMessage);
+    try {
+      RemoteMessage? initialMessage =
+          await FirebaseMessaging.instance.getInitialMessage();
+
+      if (initialMessage != null) {
+        _handleRemoteNotificationMessage(initialMessage);
+      }
+
+      // notification from background, but not terminated state.
+      FirebaseMessaging.onMessageOpenedApp
+          .listen(_handleRemoteNotificationMessage);
+    } catch (e) {
+      App.logger.warning("Failed to bind Firebase initial notification: $e");
+    }
   }
 
   void _setupForegroundNotification() {
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
-      unawaited(
-          FcmService.instance.handleForegroundMessage(message, _lifecycleState));
-    });
+    if (!FcmService.instance.isFirebaseReady) {
+      return;
+    }
+    try {
+      FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+        unawaited(FcmService.instance
+            .handleForegroundMessage(message, _lifecycleState));
+      });
+    } catch (e) {
+      App.logger.warning("Failed to bind Firebase foreground listener: $e");
+    }
   }
 
   void _handleRemoteNotificationMessage(RemoteMessage message) async {
@@ -440,6 +456,7 @@ class _VoceChatAppState extends State<VoceChatApp> with WidgetsBindingObserver {
                 forceRefresh: _firstTimeRefreshSinceAppOpens)) {
               _firstTimeRefreshSinceAppOpens = false;
               await App.app.chatService.initPersistentConnection();
+              unawaited(FcmService.instance.startKeepAliveService());
               unawaited(FcmService.instance.syncTokenToServer());
             } else {
               await VoceSse().close();

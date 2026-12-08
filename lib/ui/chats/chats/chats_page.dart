@@ -19,6 +19,7 @@ import 'package:vocechat_client/globals.dart';
 import 'package:vocechat_client/globals.dart' as globals;
 import 'package:vocechat_client/models/ui_models/chat_page_controller.dart';
 import 'package:vocechat_client/models/ui_models/chat_tile_data.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/task_queue.dart';
 import 'package:vocechat_client/services/voce_chat_service.dart';
 import 'package:vocechat_client/shared_funcs.dart';
@@ -98,6 +99,10 @@ class _ChatsPageState extends State<ChatsPage>
     });
 
     eventBus.on<PushToChatEvent>().listen((event) async {
+      if (FcmService.instance.isViewingChat(uid: event.uid, gid: event.gid)) {
+        return;
+      }
+
       final chatId = SharedFuncs.getChatId(uid: event.uid, gid: event.gid);
       if (chatId == null || chatId.isEmpty) return;
 

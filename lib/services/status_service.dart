@@ -5,6 +5,7 @@ class StatusService {
   final Set<TokenAware> _tokenListeners = {};
   final Set<SseAware> _sseListeners = {};
   final Set<LoadingAware> _taskListeners = {};
+  TokenStatus lastTokenStatus = TokenStatus.init;
 
   void dispose() {
     _tokenListeners.clear();
@@ -22,6 +23,7 @@ class StatusService {
   }
 
   void fireTokenLoading(TokenStatus status) {
+    lastTokenStatus = status;
     for (TokenAware tokenAware in _tokenListeners) {
       try {
         tokenAware(status);

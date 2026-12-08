@@ -20,6 +20,7 @@ import 'package:vocechat_client/dao/init_dao/user_info.dart';
 import 'package:vocechat_client/globals.dart' as globals;
 import 'package:vocechat_client/models/ui_models/chat_page_controller.dart';
 import 'package:vocechat_client/models/ui_models/msg_tile_data.dart';
+import 'package:vocechat_client/services/fcm_service.dart';
 import 'package:vocechat_client/services/file_handler.dart';
 import 'package:vocechat_client/services/file_handler/audio_file_handler.dart';
 import 'package:vocechat_client/services/voce_audio_service.dart';
@@ -123,6 +124,11 @@ class _VoceChatPageState extends State<VoceChatPage>
   void initState() {
     super.initState();
 
+    FcmService.instance.enterChat(
+      uid: widget.isUser ? widget.userInfoNotifier?.value.uid : null,
+      gid: widget.isChannel ? widget.groupInfoNotifier?.value.gid : null,
+    );
+
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _scrollController.jumpTo(0);
     });
@@ -151,6 +157,10 @@ class _VoceChatPageState extends State<VoceChatPage>
 
   @override
   void dispose() {
+    FcmService.instance.leaveChat(
+      uid: widget.isUser ? widget.userInfoNotifier?.value.uid : null,
+      gid: widget.isChannel ? widget.groupInfoNotifier?.value.gid : null,
+    );
     VoceAudioService().clear();
     widget.controller.removeScrollToBottomListener(_scrollToBottom);
 

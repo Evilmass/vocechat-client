@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:universal_html/html.dart';
 import 'package:vocechat_client/app.dart';
@@ -16,6 +18,24 @@ class VoceSse extends PersistentConnection {
   }
 
   EventSource? eventSource;
+  Timer? _heartbeatWatchdog;
+  static const Duration _heartbeatTimeout = Duration(seconds: 45);
+
+  void _resetHeartbeatWatchdog() {
+    _heartbeatWatchdog?.cancel();
+    _heartbeatWatchdog = Timer(_heartbeatTimeout, () {
+      if (isConnected) {
+        App.logger.warning(
+            "SSE heartbeat timed out after ${_heartbeatTimeout.inSeconds}s, reconnecting");
+        onError("SSE heartbeat timeout");
+      }
+    });
+  }
+
+  void _cancelHeartbeatWatchdog() {
+    _heartbeatWatchdog?.cancel();
+    _heartbeatWatchdog = null;
+  }
 
   @override
   Future<bool> checkAvailability() async {
@@ -61,6 +81,7 @@ class VoceSse extends PersistentConnection {
         isConnecting = false;
         isConnected = true;
         resetReconnectionDelay();
+        _resetHeartbeatWatchdog();
 
         if (event.data.toString().trim().isNotEmpty) {
           fireServerEvent(event.data);
@@ -72,6 +93,7 @@ class VoceSse extends PersistentConnection {
         isConnecting = false;
         isConnected = true;
         resetReconnectionDelay();
+        _resetHeartbeatWatchdog();
       });
 
       eventSource.onError.listen((event) {
@@ -88,6 +110,7 @@ class VoceSse extends PersistentConnection {
 
   @override
   Future<void> close() async {
+    _cancelHeartbeatWatchdog();
     eventSource?.close();
     eventSource = null;
 

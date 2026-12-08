@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_channel_messages_name">VoceChat Messages</string>
+    <string name="notification_channel_messages_desc">Incoming chat messages and lock-screen notifications</string>
+    <string name="notification_channel_service_name">Background Connection</string>
+    <string name="notification_channel_service_desc">Keeps VoceChat connected to receive real-time message notifications</string>
+    <string name="keep_alive_service_title">VoceChat</string>
+    <string name="keep_alive_service_text">Connected for real-time message notifications</string>
+</resources>

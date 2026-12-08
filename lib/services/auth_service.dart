@@ -180,6 +180,7 @@ class AuthService {
         if (await initServices(data, rememberPswd,
             rememberPswd ? req.credential.password : null)) {
           await App.app.chatService.initPersistentConnection();
+          unawaited(FcmService.instance.startKeepAliveService());
           if (req.deviceToken.isNotEmpty) {
             FcmService.instance.markTokenSynced(req.deviceToken);
           } else {
@@ -343,6 +344,8 @@ class AuthService {
 
       dispose();
       FcmService.instance.clearSyncedState();
+      FcmService.instance.clearActiveChats();
+      unawaited(FcmService.instance.stopKeepAliveService());
       App.app.chatService.dispose();
       App.app.statusService?.dispose();
 

@@ -65,14 +65,21 @@ abstract class PersistentConnection {
   /// Should include reconnect time interval awaiting strategy.
   Future<void> reconnect() async {
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer(Duration(seconds: reconnectSec), () async {
+    final delaySec = reconnectSec;
+    reconnectSec *= 2;
+    if (reconnectSec >= 32) {
+      reconnectSec = 32;
+    }
+
+    _reconnectTimer = Timer(Duration(seconds: delaySec), () async {
+      if (App.app.userDb?.loggedIn != 1) {
+        return;
+      }
       if (await SharedFuncs.renewAuthToken(forceRefresh: true)) {
         connect();
-      }
-
-      reconnectSec *= 2;
-      if (reconnectSec >= 32) {
-        reconnectSec = 32;
+      } else if (App.app.userDb?.loggedIn == 1 &&
+          App.app.statusService?.lastTokenStatus != TokenStatus.unauthorized) {
+        reconnect();
       }
     });
   }

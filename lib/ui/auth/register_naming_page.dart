@@ -271,6 +271,7 @@ class _RegisterNamingPageState extends State<RegisterNamingPage> {
             ChatsMainPage.route, (route) => false,
             arguments: widget.invitationLink);
         await App.app.chatService.initPersistentConnection();
+        unawaited(FcmService.instance.startKeepAliveService());
         if (deviceToken.isNotEmpty) {
           FcmService.instance.markTokenSynced(deviceToken);
         } else {
